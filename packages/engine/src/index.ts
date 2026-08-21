@@ -18,8 +18,20 @@ export type {
 export type { SubscriptionRequest } from "./engine/NodeModel";
 export { type Logger, defaultLogger } from "./engine/Logger";
 
+// Dynamic value resolution
+export {
+  type ResolutionScope,
+  buildResolutionScope,
+  emptyResolutionScope,
+} from "./engine/resolutionScope";
+
 // Node helpers
-export { resolveTemplate } from "./nodes/templateResolver";
+export {
+  resolveTemplate,
+  resolveValue,
+  resolveDeep,
+  resolvePath,
+} from "./nodes/templateResolver";
 export { evaluateConditions } from "./nodes/conditionEvaluator";
 
 // Export manager components

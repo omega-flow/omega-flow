@@ -83,6 +83,7 @@ export default class TriggerModel extends NodeModel {
       this.getData().params,
       context,
       this.getId(),
+      this.getScope().state,
       this.services.logger
     );
   }

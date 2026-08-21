@@ -111,6 +111,7 @@ export default class TriggerOrTimeoutModel extends WaitModel {
       this.getData().params,
       context,
       this.getId(),
+      this.getScope().state,
       this.services.logger
     );
   }
