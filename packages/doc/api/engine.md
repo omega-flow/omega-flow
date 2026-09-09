@@ -22,6 +22,8 @@ new WorkflowManager(config: WorkflowManagerConfig)
 | `nodeModels` | `NodeModelRegistry` | Map of node type names to their NodeModel classes (`Record<string, NodeModelClass>`) |
 | `subscriptionStore` | `SubscriptionStore` *(optional)* | Storage backend for cross-subject [event subscriptions](/guide/event-subscriptions). Absent → subscriptions disabled, zero behavior change |
 | `eventExtractor` | `(event: Event) => [string, string]` *(optional)* | Fallback to derive `[domain, subjectId]` from events without explicit envelope routing. Events carrying top-level `domain`/`subjectId` route by them directly (the extractor is not called); an event with neither is a routing error |
+| `logger` | `Logger \| ((event: Event) => Logger)` *(optional)* | Where the engine writes lifecycle output. A function is resolved once per event, so a shared manager can log through a per-tenant child logger. Defaults to [`defaultLogger`](#logger) |
+| `nodeServices` | `NodeServicesExtension \| ((context: NodeServicesContext) => NodeServicesExtension)` *(optional)* | Extra services merged into every node's `this.services`. A function is called once per workflow the event is routed to. Engine-owned keys always win |
 
 ### Methods
 
@@ -451,17 +453,25 @@ import type { NodeModelClass, NodeModelRegistry } from "@omega-flow/engine";
 
 ## NodeServices
 
-Interface for services injected into nodes by the workflow engine. This provides an extensible way to give nodes access to infrastructure without polluting the base class with individual properties.
+Services injected into nodes by the engine, so nodes reach infrastructure without the base class growing a property per dependency.
 
 ```typescript
 interface NodeServices {
   scheduler?: WorkflowScheduler;
+  logger?: Logger;
+  instance?: NodeInstanceInfo;
+  [key: string]: unknown; // host-provided services
 }
 ```
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `scheduler` | `WorkflowScheduler` | Optional scheduler for nodes that need to schedule future events |
+| `scheduler` | `WorkflowScheduler` | Scheduler for nodes that schedule future events |
+| `logger` | `Logger` | The configured logger — see [Logger](#logger) |
+| `instance` | `NodeInstanceInfo` | Identity of the run this node belongs to |
+| *(anything else)* | `unknown` | Host services passed through `WorkflowManagerConfig.nodeServices` |
+
+The first three are owned by the engine and are applied last, so a host cannot replace them.
 
 Nodes access services via `this.services`:
 
@@ -471,7 +481,64 @@ if (this.services.scheduler) {
 }
 ```
 
-When using `WorkflowManager`, services are automatically constructed and injected. When using `WorkflowModel` directly, pass services as the third constructor argument.
+When using `WorkflowManager`, services are constructed and injected automatically. When using `WorkflowModel` directly, pass them as the third constructor argument — the model still fills in `instance` itself.
+
+### NodeInstanceInfo
+
+```typescript
+interface NodeInstanceInfo {
+  workflowId: string;
+  instanceId: string;      // "" until the model has started
+  domain?: string;         // set when running under a WorkflowManager
+  subjectId?: string;
+  triggerEvent?: Event;    // the event that started this instance
+}
+```
+
+Maintained by the engine: `instanceId` is published on `start()`, `triggerEvent` when the start node fires and on every context restore. All nodes of one run share the same object, so they always observe the current values.
+
+### NodeServicesContext
+
+Passed to a `nodeServices` factory.
+
+```typescript
+interface NodeServicesContext {
+  event: Event;
+  domain: string;
+  subjectId: string;
+  workflowId: string;
+}
+```
+
+### NodeServicesExtension
+
+`Omit<NodeServices, "scheduler" | "logger" | "instance">` — the part of the services bag a host may contribute.
+
+---
+
+## Logger
+
+The interface the engine logs through. See [Logging](/guide/engine-execution#logging) for the event names it emits.
+
+```typescript
+interface Logger {
+  debug(event: string, meta?: Record<string, unknown>): void;
+  info(event: string, meta?: Record<string, unknown>): void;
+  warn(event: string, meta?: Record<string, unknown>): void;
+  error(event: string, meta?: Record<string, unknown>): void;
+}
+```
+
+`defaultLogger` is exported and used when no logger is configured: no-op at debug and info level, `console.warn` / `console.error` for the rest.
+
+---
+
+## Node Helpers
+
+| Export | Description |
+|--------|-------------|
+| `evaluateConditions(conditions, facts)` | Evaluates the editor's `Conditions` format against a facts object. Custom Condition nodes use it to run the same rules over their own facts instead of `event.data` |
+| `resolveTemplate(template, values)` | Resolves `{{path}}` placeholders against a values object |
 
 ---
 

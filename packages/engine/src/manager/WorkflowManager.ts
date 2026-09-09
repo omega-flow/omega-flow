@@ -15,9 +15,23 @@ import {
 } from "./SubscriptionStore";
 import WorkflowModel from "../engine/WorkflowModel";
 import type NodeModel from "../engine/NodeModel";
+import { type Logger, defaultLogger } from "../engine/Logger";
+import type {
+  NodeServices,
+  NodeServicesContext,
+  NodeServicesExtension,
+} from "../engine/NodeServices";
 
 /** Default subscription TTL safety net when a node gives no ttlSeconds hint. */
 const DEFAULT_SUBSCRIPTION_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days
+
+/** Flatten an unknown thrown value into something a JSON logger can carry. */
+function errorMeta(error: unknown): Record<string, unknown> {
+  if (error instanceof Error) {
+    return { name: error.name, message: error.message, stack: error.stack };
+  }
+  return { message: String(error) };
+}
 
 /**
  * Constructor type for a NodeModel subclass.
@@ -65,6 +79,33 @@ export interface WorkflowManagerConfig {
    * @returns Tuple of [domain, subjectId]
    */
   eventExtractor?: (event: Event) => [string, string];
+  /**
+   * Where the engine writes its lifecycle output (`instance.started`,
+   * `delivery.dropped`, `workflow.error`, …).
+   *
+   * Pass a function to resolve a logger per event — useful when a single
+   * long-lived manager serves many tenants and each line should already carry
+   * the tenant/correlation fields.
+   *
+   * Optional. The default logger is silent at debug/info level and writes
+   * warnings and errors to the console, matching the engine's behaviour
+   * before loggers were configurable.
+   */
+  logger?: Logger | ((event: Event) => Logger);
+  /**
+   * Extra services merged into every node's `this.services`, on top of the
+   * engine-owned `scheduler`, `logger` and `instance`.
+   *
+   * This is the supported way to give custom nodes access to host resources
+   * (API clients, credentials, per-request context). Pass a function to build
+   * them per event; it is called once per workflow the event is routed to.
+   *
+   * The engine-owned keys always win, so a host cannot accidentally replace
+   * the scheduler or the instance descriptor.
+   */
+  nodeServices?:
+    | NodeServicesExtension
+    | ((context: NodeServicesContext) => NodeServicesExtension);
 }
 
 /**
@@ -146,6 +187,12 @@ export class WorkflowManager {
   private subscriptionStore?: SubscriptionStore;
   /** Fallback for events without explicit envelope routing */
   private eventExtractor?: (event: Event) => [string, string];
+  /** Where lifecycle output goes, or a factory resolving one per event */
+  private logger: Logger | ((event: Event) => Logger);
+  /** Host-provided additions to every node's services */
+  private nodeServices?:
+    | NodeServicesExtension
+    | ((context: NodeServicesContext) => NodeServicesExtension);
 
   /**
    * Creates a new WorkflowManager instance.
@@ -158,6 +205,43 @@ export class WorkflowManager {
     this.nodeModels = config.nodeModels;
     this.subscriptionStore = config.subscriptionStore;
     this.eventExtractor = config.eventExtractor;
+    this.logger = config.logger ?? defaultLogger;
+    this.nodeServices = config.nodeServices;
+  }
+
+  /**
+   * Resolve the logger for one event. With a factory logger this is where a
+   * host's per-event child logger (already carrying its correlation fields)
+   * enters the engine.
+   */
+  private resolveLogger(event: Event): Logger {
+    return typeof this.logger === "function" ? this.logger(event) : this.logger;
+  }
+
+  /**
+   * Build the services object handed to every node of one workflow run:
+   * the host's additions first, then the engine-owned keys, which win.
+   * `instanceId` is filled in by the WorkflowModel once it starts.
+   */
+  private buildNodeServices(
+    context: NodeServicesContext,
+    logger: Logger
+  ): NodeServices {
+    const extension =
+      typeof this.nodeServices === "function"
+        ? this.nodeServices(context)
+        : this.nodeServices;
+    return {
+      ...extension,
+      scheduler: this.workflowScheduler,
+      logger,
+      instance: {
+        domain: context.domain,
+        subjectId: context.subjectId,
+        workflowId: context.workflowId,
+        instanceId: "",
+      },
+    };
   }
 
   /**
@@ -195,6 +279,7 @@ export class WorkflowManager {
    *          scheduled for matched subscriptions
    */
   async processEvent(event: Event): Promise<ProcessEventResult> {
+    const logger = this.resolveLogger(event);
     const delivery = event.delivery;
     if (delivery) {
       const [domain, subjectId] = this.resolveRouting(event);
@@ -203,7 +288,8 @@ export class WorkflowManager {
         delivery.workflowId,
         subjectId,
         delivery.instanceId,
-        event
+        event,
+        logger
       );
       return { delivered, deliveries: [] };
     }
@@ -222,6 +308,14 @@ export class WorkflowManager {
       // active ones resumed; their contexts are preserved and resume if the
       // workflow is re-enabled.
       if (workflowDef.options.enabled === false) {
+        logger.debug("instance.skipped", {
+          domain,
+          subjectId,
+          workflowId: workflowDef.id,
+          eventId: event.id,
+          eventType: event.type,
+          reason: "workflow_disabled",
+        });
         continue;
       }
 
@@ -230,13 +324,18 @@ export class WorkflowManager {
           workflowDef,
           event,
           domain,
-          subjectId
+          subjectId,
+          logger
         );
       } catch (error) {
-        console.error(
-          `Error processing workflow ${workflowDef.id} for domain ${domain}, subject ${subjectId}:`,
-          error
-        );
+        logger.error("workflow.error", {
+          domain,
+          subjectId,
+          workflowId: workflowDef.id,
+          eventId: event.id,
+          eventType: event.type,
+          error: errorMeta(error),
+        });
         // Continue processing other workflows even if one fails
       }
     }
@@ -245,7 +344,7 @@ export class WorkflowManager {
     // Errors propagate — an at-least-once transport retries the whole
     // message; duplicate schedules are absorbed by transport dedup and
     // deliverEvent's idempotency.
-    const deliveries = await this.scheduleDeliveries(event);
+    const deliveries = await this.scheduleDeliveries(event, logger);
     return { deliveries };
   }
 
@@ -254,7 +353,10 @@ export class WorkflowManager {
    * delivery copy per subscriber through the workflowScheduler (delay 0).
    * No-op (empty result) when subscriptions are off or nothing matches.
    */
-  private async scheduleDeliveries(event: Event): Promise<ScheduledDelivery[]> {
+  private async scheduleDeliveries(
+    event: Event,
+    logger: Logger
+  ): Promise<ScheduledDelivery[]> {
     const matches = await this.matchSubscriptions(event);
     const deliveries: ScheduledDelivery[] = [];
 
@@ -272,6 +374,17 @@ export class WorkflowManager {
         nodeId: subscription.nodeId,
         matchSubjectId: subscription.matchSubjectId,
       });
+      logger.info("subscription.matched", {
+        domain: subscription.domain,
+        subjectId: subscription.subjectId,
+        workflowId: subscription.workflowId,
+        instanceId: subscription.instanceId,
+        nodeId: subscription.nodeId,
+        eventId: event.id,
+        eventType: event.type,
+        matchSubjectId: subscription.matchSubjectId,
+        scheduleId,
+      });
     }
 
     return deliveries;
@@ -288,7 +401,8 @@ export class WorkflowManager {
     workflowDef: Workflow,
     event: Event,
     domain: string,
-    subjectId: string
+    subjectId: string,
+    logger: Logger
   ): Promise<void> {
     // Load all existing contexts for this workflow and subject
     const contexts = await this.workflowMemory.getContexts(
@@ -308,7 +422,8 @@ export class WorkflowManager {
         context,
         event,
         domain,
-        subjectId
+        subjectId,
+        logger
       );
     }
 
@@ -324,8 +439,18 @@ export class WorkflowManager {
         workflowDef,
         event,
         domain,
-        subjectId
+        subjectId,
+        logger
       );
+    } else if (activeContexts.length === 0) {
+      logger.debug("instance.skipped", {
+        domain,
+        subjectId,
+        workflowId: workflowDef.id,
+        eventId: event.id,
+        eventType: event.type,
+        reason: "frequency",
+      });
     }
   }
 
@@ -391,9 +516,17 @@ export class WorkflowManager {
     workflowDef: Workflow,
     event: Event,
     domain: string,
-    subjectId: string
+    subjectId: string,
+    logger: Logger
   ): Promise<void> {
-    const workflow = new WorkflowModel(workflowDef, this.nodeModels, { scheduler: this.workflowScheduler });
+    const workflow = new WorkflowModel(
+      workflowDef,
+      this.nodeModels,
+      this.buildNodeServices(
+        { event, domain, subjectId, workflowId: workflowDef.id },
+        logger
+      )
+    );
     workflow.start();
 
     const startNode = workflow.getStartNode();
@@ -401,10 +534,16 @@ export class WorkflowManager {
     try {
       await workflow.acceptEvent(event);
     } catch (error) {
-      console.error(
-        `Error accepting event in workflow ${workflowDef.id}:`,
-        error
-      );
+      logger.error("instance.error", {
+        domain,
+        subjectId,
+        workflowId: workflowDef.id,
+        instanceId: workflow.instanceId,
+        eventId: event.id,
+        eventType: event.type,
+        phase: "start",
+        error: errorMeta(error),
+      });
       throw error;
     }
 
@@ -416,7 +555,13 @@ export class WorkflowManager {
       return;
     }
 
-    await this.persistInstance(workflow, domain, workflowDef.id, subjectId);
+    await this.persistInstance(
+      workflow,
+      domain,
+      workflowDef.id,
+      subjectId,
+      logger
+    );
   }
 
   /**
@@ -432,23 +577,44 @@ export class WorkflowManager {
     context: Context,
     event: Event,
     domain: string,
-    subjectId: string
+    subjectId: string,
+    logger: Logger
   ): Promise<void> {
-    const workflow = new WorkflowModel(workflowDef, this.nodeModels, { scheduler: this.workflowScheduler });
+    const workflow = new WorkflowModel(
+      workflowDef,
+      this.nodeModels,
+      this.buildNodeServices(
+        { event, domain, subjectId, workflowId: workflowDef.id },
+        logger
+      )
+    );
     workflow.setContext(context);
     workflow.start();
 
     try {
       await workflow.acceptEvent(event);
     } catch (error) {
-      console.error(
-        `Error accepting event in workflow ${workflowDef.id}:`,
-        error
-      );
+      logger.error("instance.error", {
+        domain,
+        subjectId,
+        workflowId: workflowDef.id,
+        instanceId: context.instanceId,
+        nodeId: context.currentNodeId,
+        eventId: event.id,
+        eventType: event.type,
+        phase: "resume",
+        error: errorMeta(error),
+      });
       throw error;
     }
 
-    await this.persistInstance(workflow, domain, workflowDef.id, subjectId);
+    await this.persistInstance(
+      workflow,
+      domain,
+      workflowDef.id,
+      subjectId,
+      logger
+    );
   }
 
   /**
@@ -472,7 +638,8 @@ export class WorkflowManager {
     workflow: WorkflowModel,
     domain: string,
     workflowId: string,
-    subjectId: string
+    subjectId: string,
+    logger: Logger
   ): Promise<void> {
     const context = workflow.getContext();
 
@@ -516,6 +683,15 @@ export class WorkflowManager {
     );
 
     for (const sub of toAdd) {
+      logger.info("subscription.registered", {
+        domain,
+        subjectId,
+        workflowId,
+        instanceId: context.instanceId,
+        nodeId: sub.nodeId,
+        eventType: sub.eventType,
+        matchSubjectId: sub.matchSubjectId,
+      });
       await this.subscriptionStore.put({
         domain,
         eventType: sub.eventType,
@@ -546,6 +722,17 @@ export class WorkflowManager {
     );
 
     if (toRemove.length > 0) {
+      for (const sub of toRemove) {
+        logger.info("subscription.removed", {
+          domain,
+          subjectId,
+          workflowId,
+          instanceId: context.instanceId,
+          nodeId: sub.nodeId,
+          eventType: sub.eventType,
+          matchSubjectId: sub.matchSubjectId,
+        });
+      }
       await this.subscriptionStore.delete(
         toRemove.map((sub) => ({
           domain,
@@ -627,20 +814,28 @@ export class WorkflowManager {
     workflowId: string,
     subjectId: string,
     instanceId: string,
-    event: Event
+    event: Event,
+    logger: Logger = this.resolveLogger(event)
   ): Promise<boolean> {
-    const target = `${domain}/${workflowId}/${subjectId}/${instanceId}`;
+    const base = {
+      domain,
+      subjectId,
+      workflowId,
+      instanceId,
+      eventId: event.id,
+      eventType: event.type,
+    };
 
     const workflowDef = await this.workflowStore.getWorkflow(
       domain,
       workflowId
     );
     if (!workflowDef) {
-      console.warn(`deliverEvent: workflow not found, dropping (${target})`);
+      logger.warn("delivery.dropped", { ...base, reason: "workflow_not_found" });
       return false;
     }
     if (workflowDef.options.enabled === false) {
-      console.warn(`deliverEvent: workflow disabled, dropping (${target})`);
+      logger.warn("delivery.dropped", { ...base, reason: "workflow_disabled" });
       return false;
     }
 
@@ -651,27 +846,33 @@ export class WorkflowManager {
     );
     const context = contexts.find((ctx) => ctx.instanceId === instanceId);
     if (!context) {
-      console.warn(`deliverEvent: instance not found, dropping (${target})`);
+      logger.warn("delivery.dropped", { ...base, reason: "instance_not_found" });
       return false;
     }
     if (context.isCompleted) {
-      console.warn(
-        `deliverEvent: instance already completed, dropping (${target})`
-      );
+      logger.warn("delivery.dropped", {
+        ...base,
+        reason: "instance_completed",
+      });
       return false;
     }
 
     const delivery = event.delivery;
     if (delivery?.nodeId && context.currentNodeId !== delivery.nodeId) {
-      console.warn(
-        `deliverEvent: instance no longer parked on node ${delivery.nodeId}, dropping (${target})`
-      );
+      logger.warn("delivery.dropped", {
+        ...base,
+        reason: "node_advanced",
+        nodeId: delivery.nodeId,
+        currentNodeId: context.currentNodeId,
+      });
       return false;
     }
 
-    const workflow = new WorkflowModel(workflowDef, this.nodeModels, {
-      scheduler: this.workflowScheduler,
-    });
+    const workflow = new WorkflowModel(
+      workflowDef,
+      this.nodeModels,
+      this.buildNodeServices({ event, domain, subjectId, workflowId }, logger)
+    );
     workflow.setContext(context);
     workflow.start();
 
@@ -679,10 +880,12 @@ export class WorkflowManager {
     try {
       await workflow.acceptEvent(event);
     } catch (error) {
-      console.error(
-        `Error delivering event to workflow ${workflowId} (${target}):`,
-        error
-      );
+      logger.error("instance.error", {
+        ...base,
+        nodeId: nodeIdBefore,
+        phase: "deliver",
+        error: errorMeta(error),
+      });
       throw error;
     }
 
@@ -691,7 +894,15 @@ export class WorkflowManager {
       updatedContext.isCompleted === true ||
       updatedContext.currentNodeId !== nodeIdBefore;
 
-    await this.persistInstance(workflow, domain, workflowId, subjectId);
+    logger.info("delivery.delivered", { ...base, nodeId: nodeIdBefore, resumed });
+
+    await this.persistInstance(
+      workflow,
+      domain,
+      workflowId,
+      subjectId,
+      logger
+    );
     return resumed;
   }
 

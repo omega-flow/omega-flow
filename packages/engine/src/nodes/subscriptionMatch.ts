@@ -1,6 +1,7 @@
 import type { Context } from "@omega-flow/types";
 
 import type { SubscriptionRequest } from "../engine/NodeModel";
+import { type Logger, defaultLogger } from "../engine/Logger";
 import { SUBSCRIPTION_WILDCARD } from "../manager/SubscriptionStore";
 import { resolveTemplate } from "./templateResolver";
 
@@ -39,11 +40,15 @@ export interface MatchParams {
  * cannot be resolved from the context; in the latter case a warning is logged and
  * no subscription is registered, so the instance can only resume via its
  * own subject's events (e.g. the node's timeout).
+ *
+ * @param logger - Where the unresolved-template warning goes. Built-in nodes
+ *          pass `this.services.logger`; falls back to the default logger.
  */
 export function resolveSubscriptionFromParams(
   params: { event?: string; duration?: number; match?: MatchParams } | undefined,
   context: Context,
-  nodeId: string
+  nodeId: string,
+  logger: Logger = defaultLogger
 ): SubscriptionRequest | null {
   const match = params?.match;
   const eventType = params?.event;
@@ -57,10 +62,13 @@ export function resolveSubscriptionFromParams(
       trigger: context.triggerEvent?.data ?? {},
     });
     if (resolved === undefined || resolved === "") {
-      console.warn(
-        `Node ${nodeId}: could not resolve subscription match subject id ` +
-          `"${match.subjectId}" from the instance context — no subscription registered`
-      );
+      logger.warn("subscription.unresolved", {
+        workflowId: context.workflowId,
+        instanceId: context.instanceId,
+        nodeId,
+        eventType,
+        subjectIdTemplate: match.subjectId,
+      });
       return null;
     }
     matchSubjectId = resolved;

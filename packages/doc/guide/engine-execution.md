@@ -105,6 +105,16 @@ interface WorkflowManagerConfig {
 
   // Fallback routing for events without explicit envelope routing
   eventExtractor?: (event: Event) => [domain: string, subjectId: string];
+
+  // Where the engine writes its lifecycle output. A function resolves a
+  // logger per event -> see Logging below.
+  logger?: Logger | ((event: Event) => Logger);
+
+  // Extra services merged into every node's `this.services`
+  // -> see Custom Nodes / Host-provided services.
+  nodeServices?:
+    | NodeServicesExtension
+    | ((context: NodeServicesContext) => NodeServicesExtension);
 }
 ```
 
@@ -411,6 +421,73 @@ interface WorkflowHistoryItem {
 }
 ```
 
+## Logging
+
+The engine writes lifecycle output through a small `Logger` interface:
+
+```typescript
+interface Logger {
+  debug(event: string, meta?: Record<string, unknown>): void;
+  info(event: string, meta?: Record<string, unknown>): void;
+  warn(event: string, meta?: Record<string, unknown>): void;
+  error(event: string, meta?: Record<string, unknown>): void;
+}
+```
+
+The first argument is a short, stable event name — not prose — so hosts can
+filter and aggregate on it:
+
+| Event | Level | Emitted when |
+| --- | --- | --- |
+| `instance.started` | info | The start node fired and an instance was created |
+| `instance.step` | info | The instance moved from one node to the next |
+| `instance.completed` | info | The instance reached the end of the graph |
+| `instance.skipped` | debug | The workflow is disabled, or frequency blocked a new instance |
+| `instance.error` | error | A node threw while starting, resuming or on delivery |
+| `workflow.error` | error | One workflow failed; the manager continued with the others |
+| `subscription.registered` | info | An instance parked on a node that declared a subscription |
+| `subscription.removed` | info | The instance advanced and the subscription was dropped |
+| `subscription.matched` | info | An event matched a subscription and a delivery was scheduled |
+| `subscription.unresolved` | warn | A `match.subjectId` template could not be resolved |
+| `delivery.delivered` | info | A delivery copy reached its target instance |
+| `delivery.dropped` | warn | A delivery was discarded (see `meta.reason`) |
+
+Every line carries the correlation ids it has available: `domain`, `subjectId`,
+`workflowId`, `instanceId`, plus `eventId` / `eventType` and `nodeId` where
+known. The trigger event payload is deliberately never included.
+
+### Configuring a logger
+
+```typescript
+const manager = new WorkflowManager({
+  // ...
+  logger: {
+    debug: (event, meta) => log.debug({ evt: event, ...meta }),
+    info: (event, meta) => log.info({ evt: event, ...meta }),
+    warn: (event, meta) => log.warn({ evt: event, ...meta }),
+    error: (event, meta) => log.error({ evt: event, ...meta }),
+  },
+});
+```
+
+A long-lived manager serving many tenants usually wants the correlation fields
+attached before the engine logs anything. Pass a function and return a child
+logger per event:
+
+```typescript
+const manager = new WorkflowManager({
+  // ...
+  logger: (event) =>
+    baseLogger.child({ shop: event.data.storeId, traceId: event.id }),
+});
+```
+
+::: tip
+Without a `logger`, the engine uses `defaultLogger`: silent at debug and info
+level, warnings and errors on the console. That matches how the engine behaved
+before loggers were configurable, so adding one is purely additive.
+:::
+
 ## Error Handling
 
 The engine handles errors gracefully:
@@ -418,7 +495,8 @@ The engine handles errors gracefully:
 ```typescript
 // Individual workflow errors don't stop other workflows
 await manager.processEvent(event);
-// Errors are logged, processing continues for other workflows
+// The failure is logged as `workflow.error` and processing continues
+// for the other workflows of that subject.
 
 // For direct WorkflowModel use, wrap in try-catch
 try {
@@ -428,6 +506,16 @@ try {
   // Handle error (retry, alert, etc.)
 }
 ```
+
+::: warning A node that throws loses the run's progress
+When `acceptEvent` throws, the manager logs `instance.error` and re-throws
+before the context is persisted — so every step the instance took during that
+run is discarded, not just the failing one.
+
+Nodes that call out to the outside world should therefore handle their own
+failures (retry, then record the outcome in node state and continue, or route
+to an error branch) rather than letting the error escape.
+:::
 
 ## Testing Workflows
 

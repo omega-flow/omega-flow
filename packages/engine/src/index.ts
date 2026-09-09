@@ -8,11 +8,19 @@ export { defaultNodeModels };
 
 // Engine types
 export type { Connection } from "./engine/Connection";
-export type { NodeServices } from "./engine/NodeServices";
+export type {
+  NodeServices,
+  NodeServicesExtension,
+  NodeServicesContext,
+  NodeInstanceInfo,
+  ReservedNodeServiceKey,
+} from "./engine/NodeServices";
 export type { SubscriptionRequest } from "./engine/NodeModel";
+export { type Logger, defaultLogger } from "./engine/Logger";
 
 // Node helpers
 export { resolveTemplate } from "./nodes/templateResolver";
+export { evaluateConditions } from "./nodes/conditionEvaluator";
 
 // Export manager components
 export {

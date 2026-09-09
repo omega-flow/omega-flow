@@ -354,7 +354,118 @@ export default class CompleteNode extends NodeModel {
 
 ## Accessing Services
 
-Nodes can access shared services via `this.services`. Services are automatically injected by `WorkflowModel` during node instantiation. The `NodeServices` interface is extensible — currently it provides access to the scheduler.
+Nodes access shared services via `this.services`, injected by `WorkflowModel` during node instantiation. Three keys are owned by the engine:
+
+| Key | What it is |
+| --- | --- |
+| `scheduler` | The `WorkflowScheduler`, for nodes that schedule future events |
+| `logger` | The configured [`Logger`](#logging-from-a-node) |
+| `instance` | Identity of the run this node belongs to |
+
+Everything else on `services` comes from the host — see [Host-provided services](#host-provided-services).
+
+### The instance descriptor
+
+`this.services.instance` tells a node which run it is part of:
+
+```typescript
+{
+  workflowId: string;      // workflow definition id
+  instanceId: string;      // "" until the model has started
+  domain?: string;         // set when running under a WorkflowManager
+  subjectId?: string;      // e.g. "client:123"
+  triggerEvent?: Event;    // the event that started this instance
+}
+```
+
+The engine keeps it current: `instanceId` is filled in on `start()`, and
+`triggerEvent` from the moment the start node fires (and on every later run,
+restored with the context). Use it to correlate a node's own logging and side
+effects with the run — for example to make a mid-flow wait accept only events
+about the same entity the instance was started for:
+
+```typescript
+async acceptEvent(event: Event): Promise<boolean> {
+  if (event.type !== this.getData().params.event) return false;
+
+  const trigger = this.services.instance?.triggerEvent;
+  const startedFor = trigger?.data?.payload?.order_id;
+  const arrivedFor = event.data?.payload?.order_id;
+  // Same customer can have several orders in flight — only resume for ours.
+  if (startedFor && arrivedFor && startedFor !== arrivedFor) return false;
+
+  return true;
+}
+```
+
+::: tip
+Node state is persisted with the context and restored on resume, so a node can
+also remember values itself with `this.updateState({ ... })`. Reach for the
+instance descriptor when you need the run's *identity*; use node state for a
+node's own bookkeeping.
+:::
+
+### Host-provided services
+
+Custom nodes usually need something the engine knows nothing about: an API
+client, credentials, a per-request context. Pass those through
+`WorkflowManagerConfig.nodeServices` and read them from `this.services`:
+
+```typescript
+const manager = new WorkflowManager({
+  workflowStore,
+  workflowMemory,
+  workflowScheduler,
+  nodeModels,
+  // Static services, shared by every run:
+  nodeServices: { mailer },
+});
+```
+
+Pass a function to build them **per event** — the usual case for a long-lived
+manager serving many tenants. It is called once per workflow the event is
+routed to:
+
+```typescript
+const manager = new WorkflowManager({
+  // ...
+  nodeServices: ({ event, domain, subjectId, workflowId }) => ({
+    api: apiClientForShop(domain),
+    log: baseLogger.child({ shop: domain, subjectId, workflowId }),
+  }),
+});
+```
+
+TypeScript hosts get typed access by augmenting the interface:
+
+```typescript
+declare module "@omega-flow/engine" {
+  interface NodeServices {
+    api: ShopApi;
+  }
+}
+```
+
+::: warning
+The engine-owned keys (`scheduler`, `logger`, `instance`) are applied last and
+always win, so a host cannot accidentally replace them.
+:::
+
+### Logging from a node
+
+`this.services.logger` is the host's logger, already carrying whatever
+correlation fields the host attached. The interface is deliberately small:
+
+```typescript
+this.services.logger?.info("action.done", {
+  ...this.services.instance,
+  action: "order.setStatus",
+  durationMs,
+});
+```
+
+See [Logging](/guide/engine-execution#logging) for the events the engine itself
+emits and how to configure the logger.
 
 ### Using the Scheduler
 

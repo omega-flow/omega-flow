@@ -15,7 +15,8 @@ import {
 
 import NodeModel from "./NodeModel";
 import EdgeModel from "./EdgeModel";
-import type { NodeServices } from "./NodeServices";
+import type { NodeServices, NodeInstanceInfo } from "./NodeServices";
+import { type Logger, defaultLogger } from "./Logger";
 
 /**
  * Core workflow execution engine that manages the lifecycle of a single workflow instance.
@@ -89,6 +90,14 @@ class WorkflowModel {
   subscriptions?: Context["subscriptions"];
 
   /**
+   * Services shared with every node of this instance. The model owns the
+   * `instance` descriptor on it and keeps it up to date as the run
+   * progresses; nodes hold a reference to this same object, so they always
+   * observe the current instance id and trigger event.
+   */
+  services: NodeServices;
+
+  /**
    * Creates a new WorkflowModel instance from a workflow definition.
    * @param workflow - The workflow definition to execute
    * @param nodeModels - Map of node type names to their NodeModel classes
@@ -110,6 +119,15 @@ class WorkflowModel {
 
     this.workflow = workflow;
 
+    // Own the instance descriptor: the host may pass domain/subjectId (the
+    // manager does), the ids below are always ours.
+    this.services = services ?? {};
+    this.services.instance = {
+      ...(this.services.instance ?? {}),
+      workflowId: workflow.id,
+      instanceId: "",
+    } as NodeInstanceInfo;
+
     // TODO: import this function from @omega-flow/types
     function nodeHasType(node: Node): node is Node & { type: string } {
       return node.type !== undefined;
@@ -122,9 +140,9 @@ class WorkflowModel {
         throw new Error(`Node type ${node.type} not found`);
       }
       const instance = model.create(node);
-      if (services) {
-        instance.services = services;
-      }
+      // Same object for every node, so engine updates to `instance` are
+      // visible everywhere without re-assigning.
+      instance.services = this.services;
       return instance;
     });
 
@@ -207,6 +225,7 @@ class WorkflowModel {
     // Restore the instance's trigger event and active subscriptions
     this.triggerEvent = context.triggerEvent;
     this.subscriptions = context.subscriptions;
+    this.#refreshInstanceInfo();
 
     if (context.isCompleted) {
       this.status = WorkflowStatus.Completed;
@@ -276,6 +295,7 @@ class WorkflowModel {
     if (!this.currentNode) {
       throw new Error("Workflow does not have a start node");
     }
+    this.#refreshInstanceInfo();
     this.status = WorkflowStatus.Waiting;
   }
 
@@ -411,6 +431,7 @@ class WorkflowModel {
   #startWorkflow(event: Event) {
     // Capture the trigger event so later nodes can resolve values from it
     this.triggerEvent = event;
+    this.#refreshInstanceInfo();
     // History
     this.history.push({
       time: Date.now(),
@@ -418,7 +439,11 @@ class WorkflowModel {
       fromNodeId: null,
       toNodeId: this.currentNode && this.currentNode.getId(),
     });
-    this.#log();
+    this.#log("instance.started", {
+      nodeId: this.currentNode && this.currentNode.getId(),
+      eventId: event.id,
+      eventType: event.type,
+    });
   }
 
   /**
@@ -426,39 +451,72 @@ class WorkflowModel {
    * @param nextNode - The node to move to
    * @param _event - The triggering event (unused, kept for consistency)
    */
-  #moveToNode(nextNode: NodeModel, _event: Event) {
+  #moveToNode(nextNode: NodeModel, event: Event) {
+    const fromNodeId = this.currentNode && this.currentNode.getId();
     // History
     this.history.push({
       time: Date.now(),
       type: "step",
-      fromNodeId: this.currentNode && this.currentNode.getId(),
+      fromNodeId,
       toNodeId: nextNode.getId(),
     });
     this.currentNode = nextNode;
-    this.#log();
+    this.#log("instance.step", {
+      fromNodeId,
+      toNodeId: nextNode.getId(),
+      nodeType: nextNode.node.type,
+      eventId: event.id,
+      eventType: event.type,
+    });
   }
 
   /**
    * Marks the workflow as completed and records the completion.
    * @param _event - The triggering event (unused, kept for consistency)
    */
-  #completeWorkflow(_event: Event) {
+  #completeWorkflow(event: Event) {
+    const fromNodeId = this.currentNode && this.currentNode.getId();
     // History
     this.history.push({
       time: Date.now(),
       type: "completed",
-      fromNodeId: this.currentNode && this.currentNode.getId(),
+      fromNodeId,
       toNodeId: null,
     });
     this.status = WorkflowStatus.Completed;
-    this.#log();
+    this.#log("instance.completed", {
+      fromNodeId,
+      eventId: event.id,
+      eventType: event.type,
+    });
   }
 
   /**
-   * Internal logging helper for debugging workflow transitions.
+   * Keeps the shared `services.instance` descriptor in sync with the model.
+   * Nodes read the ids from it, so it must be refreshed whenever the instance
+   * identity changes (start, context restore, trigger capture).
    */
-  #log() {
-    // console.log(this.history[this.history.length - 1]);
+  #refreshInstanceInfo() {
+    const info = this.services.instance;
+    if (!info) {
+      return;
+    }
+    info.instanceId = this.instanceId;
+    info.triggerEvent = this.triggerEvent;
+  }
+
+  /**
+   * Emits a lifecycle event through the configured logger, stamped with the
+   * instance descriptor so every line is correlatable. Silent by default —
+   * see {@link defaultLogger}.
+   */
+  #log(event: string, meta: Record<string, unknown>) {
+    const logger: Logger = this.services.logger ?? defaultLogger;
+    const { domain, subjectId, workflowId, instanceId } =
+      this.services.instance ?? {};
+    // triggerEvent is deliberately left out — it is a whole payload, not a
+    // correlation id.
+    logger.info(event, { domain, subjectId, workflowId, instanceId, ...meta });
   }
 }
 
