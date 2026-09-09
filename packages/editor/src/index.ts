@@ -41,6 +41,13 @@ export {
   ExitNodeDetail,
   WaitNodeDetail,
   TriggerOrTimeoutNodeDetail,
+  // Shared detail sections (for building custom node details)
+  SubscriptionMatchFields,
+} from "./nodes";
+export type {
+  MatchParams,
+  SubscriptionMatchFieldsProps,
+  ConditionNodeDetailProps,
 } from "./nodes";
 
 // Primitives (for building custom node details)

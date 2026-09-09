@@ -4,6 +4,12 @@ import { Field } from "./Field";
 export interface SelectOption {
   value: string;
   label: string;
+  /**
+   * Optional group heading. When any option carries one, the field renders
+   * `<optgroup>`s in first-seen order; options without a group are listed
+   * before the first group.
+   */
+  group?: string;
 }
 
 export interface SelectFieldProps {
@@ -29,8 +35,36 @@ const selectStyle: React.CSSProperties = {
   cursor: "pointer",
 };
 
+function renderOption(option: SelectOption) {
+  return (
+    <option key={option.value} value={option.value}>
+      {option.label}
+    </option>
+  );
+}
+
 /**
- * Select dropdown field with label.
+ * Bucket options by their `group`, preserving first-seen order. Ungrouped
+ * options keep the `undefined` bucket, which renders bare (no optgroup).
+ */
+function groupOptions(
+  options: SelectOption[]
+): [string | undefined, SelectOption[]][] {
+  const buckets = new Map<string | undefined, SelectOption[]>();
+  for (const option of options) {
+    const existing = buckets.get(option.group);
+    if (existing) {
+      existing.push(option);
+    } else {
+      buckets.set(option.group, [option]);
+    }
+  }
+  return [...buckets.entries()];
+}
+
+/**
+ * Select dropdown field with label. Options may be grouped — see
+ * {@link SelectOption.group}.
  */
 export function SelectField({
   label,
@@ -71,11 +105,15 @@ export function SelectField({
             {placeholder}
           </option>
         )}
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
+        {groupOptions(options).map(([group, groupOptions]) =>
+          group === undefined ? (
+            groupOptions.map(renderOption)
+          ) : (
+            <optgroup key={group} label={group}>
+              {groupOptions.map(renderOption)}
+            </optgroup>
+          )
+        )}
       </select>
     </Field>
   );

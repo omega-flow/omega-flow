@@ -53,17 +53,32 @@ export default class TriggerOrTimeoutModel extends WaitModel {
   }
 
   /**
+   * Decides whether an incoming event is the one this node waits for.
+   *
+   * The default is a plain comparison against `params.event`. Override it in a
+   * subclass to add domain-specific acceptance (see
+   * {@link TriggerModel.matchesTriggerEvent}) — the wait/timeout bookkeeping
+   * below stays untouched, and an event this method rejects is still given a
+   * chance to complete the timeout.
+   *
+   * @param event - The event being processed
+   * @returns True if the event resolves this wait via the `trigger` handle
+   */
+  matchesTriggerEvent(event: Event): boolean {
+    return event.type === this.getData().params.event;
+  }
+
+  /**
    * Processes events, accepting either a matching trigger event or timeout completion.
-   * - If event type matches params.event: Records `resolvedBy: "trigger"` and accepts
+   * - If {@link matchesTriggerEvent} accepts: Records `resolvedBy: "trigger"` and accepts
    * - If already waiting and timeout elapsed: Records `resolvedBy: "timeout"` and accepts
    * - If not waiting: Starts waiting and returns false
    * @param event - The event being processed
    * @returns True if event matches trigger or timeout completed, false if still waiting
    */
   async acceptEvent(event: Event): Promise<boolean> {
-    const nodeData = this.getData();
     // If event matches trigger, stop waiting and accept
-    if (event.type === nodeData.params.event) {
+    if (this.matchesTriggerEvent(event)) {
       this.stopWaiting(event.time);
       this.updateState({ resolvedBy: "trigger" });
       return true;

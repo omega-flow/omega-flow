@@ -1,5 +1,6 @@
 ---
 "@omega-flow/engine": minor
+"@omega-flow/editor": minor
 ---
 
 Make node services host-extensible and engine logging configurable.
@@ -27,3 +28,13 @@ Everything here is additive — existing hosts keep their current behaviour.
   below warn level, console above it.
 - **`evaluateConditions` is exported** — custom Condition nodes can run the
   editor's `Conditions` format against their own facts instead of `event.data`.
+- **`TriggerModel.matchesTriggerEvent` / `TriggerOrTimeoutModel.matchesTriggerEvent`**
+  — the built-in triggers now route their acceptance test through an
+  overridable method, so a subclass can add domain-specific matching (validate
+  the event name against a catalog, require the same entity the instance was
+  started for) without reimplementing the node's wait/timeout bookkeeping. An
+  event the override rejects can still complete the timeout.
+
+**editor:** `SelectOption` gains an optional `group`, so `SelectField`
+renders `<optgroup>`s. Needed for pickers with many options grouped by
+entity (orders / customers / products).

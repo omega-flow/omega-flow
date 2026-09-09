@@ -46,14 +46,28 @@ export default class TriggerModel extends NodeModel {
   }
 
   /**
+   * Decides whether an incoming event is the one this trigger waits for.
+   *
+   * The default is a plain comparison against `params.event`. Override it in a
+   * subclass to add domain-specific acceptance — validating the event name
+   * against a catalog, or requiring the event to concern the same entity the
+   * instance was started for — without reimplementing the node's own
+   * bookkeeping.
+   *
+   * @param event - The event being processed
+   * @returns True if the event resolves this trigger
+   */
+  matchesTriggerEvent(event: Event): boolean {
+    return event.type === this.getData().params.event;
+  }
+
+  /**
    * Accepts events that match the configured trigger event type.
    * @param event - The event being processed
-   * @returns True if event.type matches the configured params.event, false otherwise
+   * @returns True if {@link matchesTriggerEvent} accepts the event
    */
   async acceptEvent(event: Event): Promise<boolean> {
-    const nodeData = this.getData();
-    // Accept only if event type matches node trigger
-    return event.type === nodeData.params.event;
+    return this.matchesTriggerEvent(event);
   }
 
   /**
