@@ -22,6 +22,7 @@ import type {
 } from "./types";
 import { defaultNodeTypes } from "../nodes";
 import { uniqueNodeName } from "../utils/nodeName";
+import { isEditNodeChange } from "../utils/nodeChanges";
 
 // Action types for reducer
 type Action =
@@ -227,10 +228,9 @@ function reducer(state: WorkflowEditorState, action: Action): WorkflowEditorStat
           newSelectedId = null;
         }
       }
-      // Only mark dirty for position/data changes, not selections
-      const hasDirtyChange = action.payload.some(
-        (c) => c.type === "position" || c.type === "dimensions" || c.type === "remove"
-      );
+      // Only edits mark the workflow dirty — not selections, and not the
+      // dimension measurements ReactFlow emits when nodes first render.
+      const hasDirtyChange = action.payload.some(isEditNodeChange);
       return {
         ...state,
         nodes: newNodes,

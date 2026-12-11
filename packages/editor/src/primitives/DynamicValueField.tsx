@@ -1,10 +1,16 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Node } from "@omega-flow/types";
 import { Field } from "./Field";
 import { useOptionalWorkflowEditorContext } from "../context/WorkflowEditorContext";
 import { useTranslation } from "../i18n";
 import { getNodeName } from "../utils/nodeName";
 import { getStateFields, getStateFieldLabel } from "../utils/stateFields";
+import {
+  type PopoverPlacement,
+  computePopoverPlacement,
+  findThemeContainer,
+} from "../utils/popover";
 
 /** True when the value contains a `{{path}}` template placeholder. */
 export function isDynamicValue(value: string): boolean {
@@ -75,15 +81,14 @@ const pickerButtonStyle: React.CSSProperties = {
   flexShrink: 0,
 };
 
+// Rendered in a portal with `position: fixed` (see DynamicValueInput), so
+// scrolling / overflow-hidden containers (dialogs, panels) never clip it.
 const menuStyle: React.CSSProperties = {
-  position: "absolute",
-  top: "100%",
-  right: 0,
-  marginTop: "2px",
-  zIndex: 20,
+  position: "fixed",
+  zIndex: "var(--of-popover-z-index, 10100)" as unknown as number,
   minWidth: "200px",
-  maxHeight: "240px",
   overflowY: "auto",
+  boxSizing: "border-box",
   backgroundColor: "var(--of-panel-bg, #fff)",
   border: "1px solid var(--of-color-border-secondary, #E5E7EB)",
   borderRadius: "var(--of-field-radius, 6px)",
@@ -139,6 +144,12 @@ const backButtonStyle: React.CSSProperties = {
  * outside a WorkflowEditorProvider the picker degrades to the event/trigger
  * entries.
  *
+ * The picker menu is portaled into the closest editor theme container
+ * (`[data-omega-flow-theme]` / `.omega-flow-editor`, else `document.body`)
+ * and positioned with `position: fixed`, so it is never clipped by a
+ * scrolling dialog or panel; it opens upwards when there is no room below
+ * and closes on outside click, scroll and resize.
+ *
  * Use this inside compact layouts (e.g. condition rows); for a labeled form
  * field use {@link DynamicValueField}.
  */
@@ -153,8 +164,64 @@ export function DynamicValueInput({
   const t = useTranslation();
   const editor = useOptionalWorkflowEditorContext();
   const inputRef = useRef<HTMLInputElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   // Picker state: closed, root level, or drilled into one node's fields
   const [menu, setMenu] = useState<"closed" | "root" | Node>("closed");
+  const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const open = menu !== "closed";
+
+  // Place the menu next to the field when it opens (fixed, viewport-based)
+  useLayoutEffect(() => {
+    if (!open || !rowRef.current) {
+      setPlacement(null);
+      return;
+    }
+    setPlacement(
+      computePopoverPlacement(rowRef.current.getBoundingClientRect(), {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      })
+    );
+  }, [open]);
+
+  // A fixed menu would drift away from its field: close it on any scroll
+  // outside the menu, on resize, and on a click outside field and menu.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const close = () => setMenu("closed");
+    const inside = (target: EventTarget | null) =>
+      target instanceof globalThis.Node &&
+      (menuRef.current?.contains(target) || rowRef.current?.contains(target));
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof globalThis.Node && menuRef.current?.contains(e.target))) {
+        close();
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (!inside(e.target)) {
+        close();
+      }
+    };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [open]);
+
+  const placedMenuStyle: React.CSSProperties | null = placement && {
+    ...menuStyle,
+    top: placement.top,
+    bottom: placement.bottom,
+    right: placement.right,
+    maxHeight: placement.maxHeight,
+  };
 
   /**
    * Insert a snippet at the caret. `caretFromEnd` positions the caret that
@@ -181,7 +248,7 @@ export function DynamicValueInput({
   const nodes = editor?.nodes ?? [];
 
   return (
-    <div style={{ ...rowStyle, ...style }}>
+    <div ref={rowRef} style={{ ...rowStyle, ...style }}>
       <input
         ref={inputRef}
         type="text"
@@ -212,8 +279,8 @@ export function DynamicValueInput({
       >
         {"{…}"}
       </button>
-      {menu === "root" && (
-        <div style={menuStyle} onMouseLeave={() => setMenu("closed")}>
+      {menu === "root" && placedMenuStyle && createPortal(
+        <div ref={menuRef} style={placedMenuStyle} onMouseLeave={() => setMenu("closed")}>
           <button
             type="button"
             style={menuItemStyle}
@@ -246,10 +313,11 @@ export function DynamicValueInput({
               ))}
             </>
           )}
-        </div>
+        </div>,
+        findThemeContainer(rowRef.current)
       )}
-      {menu !== "closed" && menu !== "root" && (
-        <div style={menuStyle} onMouseLeave={() => setMenu("closed")}>
+      {menu !== "closed" && menu !== "root" && placedMenuStyle && createPortal(
+        <div ref={menuRef} style={placedMenuStyle} onMouseLeave={() => setMenu("closed")}>
           <button
             type="button"
             style={backButtonStyle}
@@ -279,7 +347,8 @@ export function DynamicValueInput({
           >
             {t("fields.dynamicValue.customPath")}
           </button>
-        </div>
+        </div>,
+        findThemeContainer(rowRef.current)
       )}
     </div>
   );

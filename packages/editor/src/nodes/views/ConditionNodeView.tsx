@@ -2,22 +2,14 @@ import React from "react";
 import type { NodeProps } from "@xyflow/react";
 import { BaseNodeView } from "./BaseNodeView";
 import { useTranslation } from "../../i18n";
+import { countConditionRules } from "../../utils/conditions";
 
 const CONDITION_COLOR = "var(--of-node-condition-color, #FF9800)";
-
-interface ConditionData {
-  conditions?: {
-    all?: unknown[];
-    any?: unknown[];
-  };
-}
 
 export function ConditionNodeView({ id, data, selected }: NodeProps) {
   const t = useTranslation();
   const nodeData = data as Record<string, unknown>;
-  const conditions = (nodeData as ConditionData).conditions;
-  const ruleCount =
-    (conditions?.all?.length ?? 0) + (conditions?.any?.length ?? 0);
+  const ruleCount = countConditionRules(nodeData.conditions);
 
   const ruleLabel =
     ruleCount === 0

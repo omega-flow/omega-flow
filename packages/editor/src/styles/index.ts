@@ -105,6 +105,10 @@ export const themeVars = {
     titleSize: "var(--of-panel-title-size, 12px)",
   },
 
+  popover: {
+    zIndex: "var(--of-popover-z-index, 10100)",
+  },
+
   field: {
     bg: "var(--of-field-bg, #fff)",
     border: "var(--of-field-border, #D1D5DB)",
