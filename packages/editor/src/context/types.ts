@@ -1,5 +1,12 @@
 import type { ReactNode, ComponentType } from "react";
-import type { Node, Edge, Workflow, WorkflowOptions } from "@omega-flow/types";
+import type {
+  Node,
+  Edge,
+  Workflow,
+  WorkflowOptions,
+  StateFieldDefinition,
+  StateFieldsDeclaration,
+} from "@omega-flow/types";
 import type { NodeProps } from "@xyflow/react";
 import type { TranslationFunction, TranslationDictionary } from "../i18n/types";
 
@@ -27,22 +34,10 @@ export interface NodeDetailProps {
 
 /**
  * One field a node type promises to write into its state at runtime.
- * Drives the dynamic value picker: users choose from declared fields when
- * inserting a `state.<nodeId>.<path>` reference.
+ * Defined in `@omega-flow/types` (shared with the engine) and re-exported
+ * here for backward compatibility.
  */
-export interface StateFieldDefinition {
-  /** Path under `state.<nodeId>`, e.g. `"resolvedParams.price"` */
-  path: string;
-  /** Display label; defaults to {@link path} */
-  label?: string;
-  /**
-   * Optional translation key for the label, resolved through the editor's
-   * translation function (falls back to {@link label}, then {@link path}).
-   */
-  labelKey?: string;
-  /** Value type hint, usable by inputs to filter offered fields */
-  type?: "string" | "number" | "boolean" | "object" | "array" | "any";
-}
+export type { StateFieldDefinition, StateFieldsDeclaration };
 
 /**
  * Complete definition of a node type including visual components
@@ -79,10 +74,12 @@ export interface NodeTypeDefinition {
    * dynamic value picker as `state.<nodeId>.<path>` references. Use the
    * function form when the fields depend on the node's configuration (e.g.
    * Action exposes `resolvedParams.<key>` for each configured param).
+   *
+   * Same declaration the engine model accepts as `static stateFields` (see
+   * {@link StateFieldsDeclaration} in `@omega-flow/types`): declare a host
+   * node's fields once and import them in both places.
    */
-  stateFields?:
-    | StateFieldDefinition[]
-    | ((node: Node) => StateFieldDefinition[]);
+  stateFields?: StateFieldsDeclaration;
 }
 
 /**

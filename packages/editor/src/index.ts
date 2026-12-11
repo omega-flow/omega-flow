@@ -81,6 +81,7 @@ export type {
   ControlPanelProps,
   NodeTypeDefinition,
   StateFieldDefinition,
+  StateFieldsDeclaration,
   NodeViewProps,
   NodeDetailProps,
   HandleDefinition,

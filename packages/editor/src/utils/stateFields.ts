@@ -1,4 +1,4 @@
-import type { Node } from "@omega-flow/types";
+import { type Node, resolveStateFields } from "@omega-flow/types";
 
 import type {
   NodeTypeDefinition,
@@ -16,18 +16,7 @@ export function getStateFields(
   definition: NodeTypeDefinition | undefined,
   node: Node
 ): StateFieldDefinition[] {
-  const stateFields = definition?.stateFields;
-  if (!stateFields) {
-    return [];
-  }
-  if (typeof stateFields === "function") {
-    try {
-      return stateFields(node) ?? [];
-    } catch {
-      return [];
-    }
-  }
-  return stateFields;
+  return resolveStateFields(definition?.stateFields, node);
 }
 
 /**

@@ -8,6 +8,7 @@ export * from "./workflow";
 export * from "./event";
 export * from "./context";
 export * from "./conditions";
+export * from "./stateFields";
 
 // Utility functions
 export function nodeHasType(node: Node): node is Node & { type: string } {

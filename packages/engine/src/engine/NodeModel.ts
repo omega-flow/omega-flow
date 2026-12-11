@@ -1,4 +1,11 @@
-import { type Node, type Event, type Context } from "@omega-flow/types";
+import {
+  type Node,
+  type Event,
+  type Context,
+  type StateFieldDefinition,
+  type StateFieldsDeclaration,
+  resolveStateFields,
+} from "@omega-flow/types";
 
 import EdgeModel from "./EdgeModel";
 import { type Connection } from "./Connection";
@@ -65,6 +72,29 @@ class NodeModel {
     return new this(node);
   }
 
+  /**
+   * Fields this node type writes into its state, i.e. what
+   * `{{state.<nodeId>.<path>}}` references to it can read. Same
+   * {@link StateFieldsDeclaration} the editor's `NodeTypeDefinition.stateFields`
+   * takes: declare it once in a shared, React-free module and set it on both
+   * the model and the editor definition.
+   *
+   * Descriptive only — the engine never validates state writes against it.
+   *
+   * @example
+   * ```typescript
+   * // shared/nodeStateFields.ts
+   * export const fetchOrderStateFields: StateFieldsDeclaration = [
+   *   { path: "order.sum", type: "number", label: "Order total" },
+   * ];
+   * // engine
+   * class FetchOrderModel extends NodeModel {
+   *   static stateFields = fetchOrderStateFields;
+   * }
+   * ```
+   */
+  static stateFields?: StateFieldsDeclaration;
+
   /** The underlying node definition from the workflow */
   node: Node;
 
@@ -120,6 +150,18 @@ class NodeModel {
    */
   getData(): any {
     return this.node.data || {};
+  }
+
+  /**
+   * The state fields this node declares through its model's
+   * {@link NodeModel.stateFields} (function form evaluated for this node).
+   * Empty when the model declares none.
+   */
+  getStateFields(): StateFieldDefinition[] {
+    return resolveStateFields(
+      (this.constructor as typeof NodeModel).stateFields,
+      this.node
+    );
   }
 
   /**
