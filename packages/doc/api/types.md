@@ -209,6 +209,7 @@ interface Context {
   version?: number;
   triggerEvent?: Event;
   subscriptions?: ContextSubscription[];
+  endReason?: string;
 }
 ```
 
@@ -226,6 +227,7 @@ Execution state for a workflow instance.
 | `version` | `number` | Optimistic-lock version, managed by persistent memory backends |
 | `triggerEvent` | `Event` | The event that started this instance — captured when the start node fires, used e.g. to resolve subscription match templates |
 | `subscriptions` | `ContextSubscription[]` | Active [event subscriptions](/guide/event-subscriptions) held by this instance; managed by the `WorkflowManager` |
+| `endReason` | `string` | Set when the instance was ended without running to its end: `"orphaned"` (its node was deleted) or the host's reason (see [Ending instances](/guide/engine-execution#orphaned-instances-and-ending-instances)) |
 
 ---
 
@@ -266,9 +268,10 @@ Flexible key-value storage for node state.
 ```typescript
 interface WorkflowHistoryItem {
   time: number;
-  type: "started" | "step" | "completed";
+  type: "started" | "step" | "completed" | "ended";
   fromNodeId?: string | null;
   toNodeId?: string | null;
+  reason?: string;
 }
 ```
 
@@ -277,9 +280,10 @@ A record of workflow execution events.
 | Property | Type | Description |
 |----------|------|-------------|
 | `time` | `number` | When this occurred |
-| `type` | `string` | Type of history event |
+| `type` | `string` | Type of history event; `ended` = ended where it stood (orphaned or by the host) |
 | `fromNodeId` | `string \| null` | Source node |
 | `toNodeId` | `string \| null` | Destination node |
+| `reason` | `string` | Why the instance was ended (`ended` only) |
 
 ---
 

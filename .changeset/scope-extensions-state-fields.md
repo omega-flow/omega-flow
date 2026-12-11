@@ -2,6 +2,7 @@
 "@omega-flow/types": minor
 "@omega-flow/engine": minor
 "@omega-flow/editor": minor
+"@omega-flow/store-aws": minor
 ---
 
 Dynamic values: host scope extensions, a shared state-fields contract,
@@ -40,6 +41,23 @@ Dynamic values: host scope extensions, a shared state-fields contract,
   instances and still resolves a pending wait past its deadline.
 - types: `TIMEOUT_EVENT_TYPE`. engine: `WaitModel.isOwnTimeout()`, protected
   `resolvesWait()` / `scheduleTimeout()` / `rearmOverdueTimeout()`.
+
+**Orphaned instances and ending instances** (engine, types, store-aws)
+
+- An instance parked on a node that no longer exists is ended (completed
+  where it stands, `endReason: "orphaned"`, `ended` history item, subscriptions
+  removed, `instance.orphaned` warn) instead of throwing on every resume.
+- Host API on `WorkflowManager`: `listInstancesOnNode(domain, workflowId,
+  nodeId)`, `endInstancesOnNode(domain, workflowId, nodeId, { reason })` and
+  `endInstance(domain, workflowId, subjectId, instanceId, { reason,
+  expectedNodeId })` — e.g. to warn before deleting a node instances wait on.
+- `WorkflowMemory.findContexts(domain, query)` (optional; `ContextQuery`,
+  `SubjectContext`, `matchesContextQuery` exported). Implemented by
+  `InMemoryWorkflowMemory` and `DynamoDBWorkflowMemory` (existing
+  `domain-subjectId` GSI + filter expression, no table change); the manager
+  falls back to `getAllContexts` when a memory lacks it.
+- types: `Context.endReason`; `WorkflowHistoryItem.type` gains `"ended"` with
+  an optional `reason`.
 
 **engine**
 

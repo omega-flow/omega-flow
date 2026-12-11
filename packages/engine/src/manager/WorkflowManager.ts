@@ -7,7 +7,11 @@ import {
   TIMEOUT_EVENT_TYPE,
 } from "@omega-flow/types";
 import type { WorkflowStore } from "./WorkflowStore";
-import type { WorkflowMemory } from "./WorkflowMemory";
+import {
+  type SubjectContext,
+  type WorkflowMemory,
+  matchesContextQuery,
+} from "./WorkflowMemory";
 import type { WorkflowScheduler } from "./WorkflowScheduler";
 import {
   createDeliveryEvent,
@@ -156,6 +160,34 @@ export interface ScheduledDelivery {
   /** The subscription's match subject id (`"*"` for wildcard) */
   matchSubjectId: string;
 }
+
+/**
+ * One workflow instance as listed by the instance-management API
+ * (`listInstancesOnNode`, `endInstancesOnNode`).
+ */
+export interface InstanceRef {
+  domain: string;
+  workflowId: string;
+  /** Subject the instance lives under */
+  subjectId: string;
+  instanceId: string;
+  /** Node the instance is parked on */
+  currentNodeId: string | null;
+  /** When the instance started (epoch ms) */
+  startedAt: number;
+}
+
+/** Options for ending instances through the host API. */
+export interface EndInstanceOptions {
+  /**
+   * Recorded as `context.endReason` and on the `ended` history item.
+   * Default `"ended_by_host"`.
+   */
+  reason?: string;
+}
+
+/** `endReason` of an instance whose current node no longer exists. */
+const ORPHANED_REASON = "orphaned";
 
 /**
  * Result of `processEvent`.
@@ -654,6 +686,11 @@ export class WorkflowManager {
     subjectId: string,
     logger: Logger
   ): Promise<void> {
+    if (this.isOrphaned(workflowDef, context)) {
+      await this.endOrphanedInstance(domain, subjectId, context, event, logger);
+      return;
+    }
+
     const workflow = this.createWorkflowModel(
       workflowDef,
       { event, domain, subjectId, workflowId: workflowDef.id },
@@ -928,6 +965,11 @@ export class WorkflowManager {
       return false;
     }
 
+    if (this.isOrphaned(workflowDef, context)) {
+      await this.endOrphanedInstance(domain, subjectId, context, event, logger);
+      return false;
+    }
+
     const delivery = event.delivery;
     if (delivery?.nodeId && context.currentNodeId !== delivery.nodeId) {
       logger.warn("delivery.dropped", {
@@ -975,6 +1017,288 @@ export class WorkflowManager {
       logger
     );
     return resumed;
+  }
+
+  /**
+   * Whether an active instance is parked on a node that no longer exists in
+   * the workflow definition (the node was deleted after the instance parked).
+   */
+  private isOrphaned(workflowDef: Workflow, context: Context): boolean {
+    return (
+      !context.isCompleted &&
+      context.currentNodeId != null &&
+      !workflowDef.flow.nodes.some((node) => node.id === context.currentNodeId)
+    );
+  }
+
+  /**
+   * End an instance whose current node was deleted, instead of failing the
+   * resume. Logged as `instance.orphaned`.
+   */
+  private async endOrphanedInstance(
+    domain: string,
+    subjectId: string,
+    context: Context,
+    event: Event,
+    logger: Logger
+  ): Promise<void> {
+    logger.warn("instance.orphaned", {
+      domain,
+      subjectId,
+      workflowId: context.workflowId,
+      instanceId: context.instanceId,
+      nodeId: context.currentNodeId,
+      eventId: event.id,
+      eventType: event.type,
+    });
+    await this.endContext(domain, subjectId, context, ORPHANED_REASON, logger);
+  }
+
+  /**
+   * Mark a context completed without running it — the instance is ended
+   * where it stands. The context is kept (so `one_time` / interval rules
+   * still see it), its subscriptions are removed, and pending timeouts are
+   * dropped on arrival because the instance is completed.
+   */
+  private async endContext(
+    domain: string,
+    subjectId: string,
+    context: Context,
+    reason: string,
+    logger: Logger
+  ): Promise<void> {
+    const now = Date.now();
+    const subscriptions = context.subscriptions ?? [];
+    const ended: Context = {
+      ...context,
+      isCompleted: true,
+      endReason: reason,
+      history: [
+        ...(context.history ?? []),
+        {
+          time: now,
+          type: "ended",
+          fromNodeId: context.currentNodeId,
+          toNodeId: null,
+          reason,
+        },
+      ],
+    };
+    delete ended.subscriptions;
+
+    await this.workflowMemory.saveContext(
+      domain,
+      context.workflowId,
+      subjectId,
+      ended
+    );
+    logger.info("instance.ended", {
+      domain,
+      subjectId,
+      workflowId: context.workflowId,
+      instanceId: context.instanceId,
+      nodeId: context.currentNodeId,
+      reason,
+    });
+
+    // Best effort after the save: a leftover subscription is harmless (its
+    // deliveries are dropped because the instance is completed, and the
+    // store's TTL removes it).
+    if (this.subscriptionStore && subscriptions.length > 0) {
+      for (const sub of subscriptions) {
+        logger.info("subscription.removed", {
+          domain,
+          subjectId,
+          workflowId: context.workflowId,
+          instanceId: context.instanceId,
+          nodeId: sub.nodeId,
+          eventType: sub.eventType,
+          matchSubjectId: sub.matchSubjectId,
+        });
+      }
+      try {
+        await this.subscriptionStore.delete(
+          subscriptions.map((sub) => ({
+            domain,
+            eventType: sub.eventType,
+            matchSubjectId: sub.matchSubjectId,
+            workflowId: context.workflowId,
+            subjectId,
+            instanceId: context.instanceId,
+            nodeId: sub.nodeId,
+          }))
+        );
+      } catch (error) {
+        logger.warn("subscription.cleanup_failed", {
+          domain,
+          subjectId,
+          workflowId: context.workflowId,
+          instanceId: context.instanceId,
+          error: errorMeta(error),
+        });
+      }
+    }
+  }
+
+  /**
+   * Find active contexts of a workflow parked on a node, through the
+   * memory's optional `findContexts` (or a `getAllContexts` fallback).
+   */
+  private async findActiveContextsOnNode(
+    domain: string,
+    workflowId: string,
+    nodeId: string
+  ): Promise<SubjectContext[]> {
+    const query = { workflowId, currentNodeId: nodeId, isCompleted: false };
+    if (this.workflowMemory.findContexts) {
+      return this.workflowMemory.findContexts(domain, query);
+    }
+    const legacy = this.workflowMemory as WorkflowMemory & {
+      getAllContexts?: (domain: string) => Promise<SubjectContext[]>;
+    };
+    if (typeof legacy.getAllContexts === "function") {
+      const all = await legacy.getAllContexts(domain);
+      return all.filter((ctx) => matchesContextQuery(ctx, query));
+    }
+    throw new Error(
+      "The configured WorkflowMemory cannot list instances: implement findContexts(domain, query)"
+    );
+  }
+
+  /**
+   * List the active instances of a workflow parked on a node, across all
+   * subjects of the domain — e.g. to warn before deleting that node.
+   *
+   * The node does not have to exist in the current definition any more, so
+   * this also finds instances orphaned by an earlier delete. Requires a
+   * WorkflowMemory with `findContexts` (or `getAllContexts`).
+   *
+   * @param domain - The domain identifier
+   * @param workflowId - The workflow definition id
+   * @param nodeId - The node the instances are parked on
+   * @returns One entry per parked instance
+   */
+  async listInstancesOnNode(
+    domain: string,
+    workflowId: string,
+    nodeId: string
+  ): Promise<InstanceRef[]> {
+    const contexts = await this.findActiveContextsOnNode(
+      domain,
+      workflowId,
+      nodeId
+    );
+    return contexts.map((ctx) => ({
+      domain,
+      workflowId,
+      subjectId: ctx.subjectId,
+      instanceId: ctx.instanceId,
+      currentNodeId: ctx.currentNodeId,
+      startedAt: ctx.startedAt,
+    }));
+  }
+
+  /**
+   * End every active instance of a workflow parked on a node: each context is
+   * marked completed where it stands (`endReason`, an `ended` history item),
+   * its subscriptions are removed and its pending timeouts are dropped when
+   * they fire. Nothing downstream of the node runs.
+   *
+   * Each instance is re-read before it is ended and skipped if it has moved
+   * on in the meantime. A failure on one instance (e.g. an optimistic-lock
+   * conflict) is logged as `instance.end_failed` and does not stop the rest.
+   *
+   * @param domain - The domain identifier
+   * @param workflowId - The workflow definition id
+   * @param nodeId - The node the instances are parked on
+   * @param options - `reason` recorded on the ended contexts
+   * @returns The instances that were ended
+   */
+  async endInstancesOnNode(
+    domain: string,
+    workflowId: string,
+    nodeId: string,
+    options: EndInstanceOptions = {}
+  ): Promise<InstanceRef[]> {
+    const parked = await this.listInstancesOnNode(domain, workflowId, nodeId);
+    const ended: InstanceRef[] = [];
+    for (const ref of parked) {
+      const done = await this.endInstance(
+        domain,
+        workflowId,
+        ref.subjectId,
+        ref.instanceId,
+        { ...options, expectedNodeId: nodeId }
+      );
+      if (done) {
+        ended.push(ref);
+      }
+    }
+    return ended;
+  }
+
+  /**
+   * End one active instance where it stands (see `endInstancesOnNode`).
+   *
+   * @param domain - The domain identifier
+   * @param workflowId - The workflow definition id
+   * @param subjectId - The subject the instance lives under
+   * @param instanceId - The instance to end
+   * @param options - `reason` recorded on the ended context; with
+   *          `expectedNodeId`, only end it if it is still parked there
+   * @returns True if the instance was ended, false if it was not found,
+   *          already completed, or (with `expectedNodeId`) has moved on
+   */
+  async endInstance(
+    domain: string,
+    workflowId: string,
+    subjectId: string,
+    instanceId: string,
+    options: EndInstanceOptions & { expectedNodeId?: string } = {}
+  ): Promise<boolean> {
+    // A factory logger resolves per event; give it a synthetic one carrying
+    // the routing, so host correlation fields still apply.
+    const logger = this.resolveLogger({
+      id: `end_${instanceId}`,
+      type: "system:end_instance",
+      time: Date.now(),
+      domain,
+      subjectId,
+    });
+    const contexts = await this.workflowMemory.getContexts(
+      domain,
+      workflowId,
+      subjectId
+    );
+    const context = contexts.find((ctx) => ctx.instanceId === instanceId);
+    if (
+      !context ||
+      context.isCompleted ||
+      (options.expectedNodeId !== undefined &&
+        context.currentNodeId !== options.expectedNodeId)
+    ) {
+      return false;
+    }
+    try {
+      await this.endContext(
+        domain,
+        subjectId,
+        context,
+        options.reason ?? "ended_by_host",
+        logger
+      );
+      return true;
+    } catch (error) {
+      logger.warn("instance.end_failed", {
+        domain,
+        subjectId,
+        workflowId,
+        instanceId,
+        nodeId: context.currentNodeId,
+        error: errorMeta(error),
+      });
+      return false;
+    }
   }
 
   /**

@@ -1,7 +1,12 @@
 import { readdir, readFile, writeFile, mkdir, unlink, rm } from "fs/promises";
 import { join } from "path";
 import type { Context } from "@omega-flow/types";
-import type { WorkflowMemory } from "@omega-flow/engine";
+import {
+  type ContextQuery,
+  type SubjectContext,
+  type WorkflowMemory,
+  matchesContextQuery,
+} from "@omega-flow/engine";
 
 /**
  * File-based implementation of WorkflowMemory.
@@ -114,6 +119,11 @@ export class FileWorkflowMemory implements WorkflowMemory {
       }
       throw error;
     }
+  }
+
+  async findContexts(domain: string, query: ContextQuery): Promise<SubjectContext[]> {
+    const all = await this.getAllContexts(domain);
+    return all.filter((ctx) => matchesContextQuery(ctx, query));
   }
 
   async deleteContext(domain: string, workflowId: string, subjectId: string, instanceId: string): Promise<void> {

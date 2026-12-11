@@ -72,6 +72,61 @@ implementation details, listed here only to explain the observable behavior:
   redelivery idempotent.
 :::
 
+#### listInstancesOnNode
+
+```typescript
+listInstancesOnNode(domain: string, workflowId: string, nodeId: string): Promise<InstanceRef[]>
+
+interface InstanceRef {
+  domain: string;
+  workflowId: string;
+  subjectId: string;
+  instanceId: string;
+  currentNodeId: string | null;
+  startedAt: number;
+}
+```
+
+Lists the active instances of a workflow parked on a node, across all
+subjects of the domain — e.g. to show "N instances wait here" before a node is
+deleted. The node does not have to exist in the definition any more. Requires
+a `WorkflowMemory` with `findContexts` (or, as a fallback, `getAllContexts`);
+throws otherwise.
+
+#### endInstancesOnNode
+
+```typescript
+endInstancesOnNode(
+  domain: string,
+  workflowId: string,
+  nodeId: string,
+  options?: { reason?: string }
+): Promise<InstanceRef[]>
+```
+
+Ends every active instance parked on the node where it stands and returns
+those that were ended. Each context is marked `isCompleted` with
+`endReason` (default `"ended_by_host"`) and an `ended` history item; its
+subscriptions are removed and its pending timeouts are dropped when they fire.
+Nothing downstream of the node runs. An instance that moved on in the
+meantime is skipped; a failing save is logged (`instance.end_failed`) and
+skipped.
+
+#### endInstance
+
+```typescript
+endInstance(
+  domain: string,
+  workflowId: string,
+  subjectId: string,
+  instanceId: string,
+  options?: { reason?: string; expectedNodeId?: string }
+): Promise<boolean>
+```
+
+Ends one active instance the same way. Returns `false` if it does not exist,
+is already completed, or (with `expectedNodeId`) is parked elsewhere.
+
 #### getScheduler
 
 ```typescript

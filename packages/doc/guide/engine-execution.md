@@ -306,8 +306,20 @@ interface WorkflowMemory {
   getContexts(domain: string, workflowId: string, subjectId: string): Promise<Context[]>;
   saveContext(domain: string, workflowId: string, subjectId: string, context: Context): Promise<void>;
   deleteContext(domain: string, workflowId: string, subjectId: string, instanceId: string): Promise<void>;
+  // Optional: needed by listInstancesOnNode / endInstancesOnNode
+  findContexts?(domain: string, query: ContextQuery): Promise<Array<Context & { subjectId: string }>>;
+}
+
+interface ContextQuery {
+  workflowId?: string;
+  currentNodeId?: string;
+  isCompleted?: boolean;
 }
 ```
+
+`findContexts` is not on the event path, so a backend may implement it with a
+secondary index or a filtered scan; `matchesContextQuery(context, query)` is
+exported for in-process filtering.
 
 ### WorkflowScheduler
 
@@ -477,6 +489,32 @@ interface WorkflowHistoryItem {
 }
 ```
 
+## Orphaned instances and ending instances
+
+An instance parks on a node; if that node is later deleted from the workflow,
+the instance has nowhere to resume. When such an instance is offered an event
+(normal routing, a subscription delivery or its timeout), the manager **ends
+it** instead of failing: the context is marked completed where it stands with
+`endReason: "orphaned"` and an `ended` history item, its subscriptions are
+removed, and `instance.orphaned` is logged (warn). The context is kept, so
+`one_time` and interval rules still count it.
+
+To handle this before it happens — e.g. warn an editor user that instances
+wait on the node they are deleting — the host lists and ends them explicitly:
+
+```typescript
+const waiting = await manager.listInstancesOnNode(domain, workflowId, nodeId);
+// "3 instances wait in this node" -> user confirms "delete and end them"
+await manager.endInstancesOnNode(domain, workflowId, nodeId, {
+  reason: "node_deleted",
+});
+// then save the workflow without the node
+```
+
+Ended instances run nothing further: no node downstream of the parked one is
+executed. Both calls need a `WorkflowMemory` that implements `findContexts`
+(the in-memory and DynamoDB memories do).
+
 ## Logging
 
 The engine writes lifecycle output through a small `Logger` interface:
@@ -499,10 +537,14 @@ filter and aggregate on it:
 | `instance.step` | info | The instance moved from one node to the next |
 | `instance.completed` | info | The instance reached the end of the graph |
 | `instance.skipped` | debug | The workflow is disabled, or frequency blocked a new instance |
+| `instance.orphaned` | warn | An instance was offered an event while parked on a deleted node; it is ended |
+| `instance.ended` | info | An instance was ended where it stood (`meta.reason`: `orphaned` or the host's reason) |
+| `instance.end_failed` | warn | `endInstancesOnNode` / `endInstance` could not save an ended context |
 | `instance.error` | error | A node threw while starting, resuming or on delivery |
 | `workflow.error` | error | One workflow failed; the manager continued with the others |
 | `subscription.registered` | info | An instance parked on a node that declared a subscription |
 | `subscription.removed` | info | The instance advanced and the subscription was dropped |
+| `subscription.cleanup_failed` | warn | Removing an ended instance's subscriptions failed (they expire by TTL) |
 | `subscription.matched` | info | An event matched a subscription and a delivery was scheduled |
 | `subscription.unresolved` | warn | A `match.subjectId` template could not be resolved |
 | `delivery.delivered` | info | A delivery copy reached its target instance |
