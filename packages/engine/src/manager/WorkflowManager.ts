@@ -4,6 +4,7 @@ import {
   type Context,
   type ContextSubscription,
   WorkflowStatus,
+  TIMEOUT_EVENT_TYPE,
 } from "@omega-flow/types";
 import type { WorkflowStore } from "./WorkflowStore";
 import type { WorkflowMemory } from "./WorkflowMemory";
@@ -320,7 +321,8 @@ export class WorkflowManager {
    *
    * - A delivery copy (`event.delivery` present) is routed straight to
    *   the targeted resume (`deliverEvent`) of exactly one instance; normal
-   *   matching never runs for it.
+   *   matching never runs for it. Scheduled timeouts (`system:timeout`)
+   *   carry the same addressing and take the same path.
    * - Any other event is routed to the workflows of its subject as before;
    *   afterwards, if a subscriptionStore is configured, subscriptions
    *   matching the event are looked up and one delivery copy per subscriber
@@ -478,6 +480,14 @@ export class WorkflowManager {
         subjectId,
         logger
       );
+    }
+
+    // A timeout is engine-authored and belongs to the instance that
+    // scheduled it; it never starts a workflow. (Addressed timeouts never get
+    // here — they take the delivery path; this covers unaddressed ones
+    // scheduled before 0.4.0.)
+    if (event.type === TIMEOUT_EVENT_TYPE) {
+      return;
     }
 
     // Check if we should start a new instance based on frequency

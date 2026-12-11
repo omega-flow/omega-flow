@@ -838,7 +838,14 @@ Pauses workflow for a duration.
 |--------|------|-------------|
 | `data.params.duration` | `number` | Wait duration in milliseconds |
 
-**acceptEvent:** Returns `false` while waiting, `true` when duration elapsed
+**acceptEvent:** The first event starts the wait and schedules an addressed
+`system:timeout` (see [Timeouts are addressed](/guide/engine-execution#timeouts-are-addressed)).
+Returns `true` when that timeout arrives past the deadline; any other event
+leaves it pending (an overdue timeout is re-scheduled). Without a scheduler,
+the first event past the deadline resolves it.
+
+Overridable hooks: `isOwnTimeout(event)`, `resolvesWait(event)` (protected),
+`scheduleTimeout(source, time, delayMs)` (protected).
 
 **nextNode:** Returns first connected node
 
@@ -852,7 +859,7 @@ Waits for event or timeout, whichever comes first.
 | `data.params.duration` | `number` | Timeout duration in milliseconds |
 | `data.params.match` | `{ subjectId?: string }` *(optional)* | Cross-subject wait — same contract as on `Trigger`; the subscription's TTL safety net is derived from `duration`. See [Event Subscriptions](/guide/event-subscriptions) |
 
-**acceptEvent:** Returns `true` on matching event or timeout, recording which one resolved in state
+**acceptEvent:** Returns `true` on a matching event or on its own timeout past the deadline (same rule as `Wait`), recording which one resolved in state
 
 **nextNode:** Returns node from `"trigger"` or `"timeout"` handle based on which path resolved
 

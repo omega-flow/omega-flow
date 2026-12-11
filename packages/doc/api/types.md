@@ -155,7 +155,7 @@ for addressing lives on the envelope (`domain`, `subjectId`, `delivery`) —
 | `type` | `string` | Event type for matching |
 | `domain` | `string` *(optional)* | Explicit envelope routing: the domain (tenant). When both `domain` and `subjectId` are set, they always win over the configured `eventExtractor` |
 | `subjectId` | `string` *(optional)* | Explicit envelope routing: the subject the event is addressed to (e.g. `client:5`). Set by the engine on subscription delivery copies |
-| `delivery` | `EventDelivery` *(optional)* | Present only on subscription delivery copies (engine-authored): the one instance this copy must resume |
+| `delivery` | `EventDelivery` *(optional)* | Present only on engine-authored events — subscription delivery copies and scheduled timeouts: the one instance this event must resume |
 | `data` | `any` | Optional payload data |
 
 ---
@@ -179,6 +179,19 @@ Delivery metadata carried in `event.delivery` on events relayed to a subscriber 
 | `instanceId` | `string` | Instance that registered the subscription |
 | `nodeId` | `string` | The parked node that declared the subscription |
 | `sourceSubjectId` | `string` | Subject id the original event was routed to (e.g. `product:456`) |
+
+Scheduled timeouts use the same envelope: a `system:timeout` scheduled by a
+`Wait` / `TriggerOrTimeout` node carries the scheduling `workflowId`,
+`instanceId` and `nodeId`, with `sourceSubjectId` set to the instance's own
+subject. See [Timeouts are addressed](/guide/engine-execution#timeouts-are-addressed).
+
+### TIMEOUT_EVENT_TYPE
+
+```typescript
+const TIMEOUT_EVENT_TYPE = "system:timeout";
+```
+
+Type of the timeout event scheduled by the built-in waiting nodes.
 
 ---
 

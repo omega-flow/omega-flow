@@ -1,4 +1,4 @@
-import { type Node, type Event } from "@omega-flow/types";
+import { type Node, type Event, TIMEOUT_EVENT_TYPE } from "@omega-flow/types";
 
 import NodeModel from "./../engine/NodeModel";
 
@@ -16,6 +16,13 @@ import NodeModel from "./../engine/NodeModel";
  * State tracking:
  * - `waitStartsAt`: Timestamp when waiting began
  * - `waitEndsAt`: Timestamp when waiting completed
+ * - `timeoutRearmedAt`: When an overdue timeout was last re-scheduled
+ *
+ * Timeouts are addressed: the scheduled `system:timeout` carries
+ * `delivery` (`workflowId` / `instanceId` / `nodeId`), so the manager resumes
+ * only the instance that scheduled it, and only while it is still parked on
+ * this node. The wait is resolved by its timeout, not by whatever event of
+ * the subject happens to arrive after the deadline (see {@link resolvesWait}).
  *
  * @example
  * ```json
@@ -28,6 +35,9 @@ import NodeModel from "./../engine/NodeModel";
  * }
  * ```
  */
+/** Minimum event-time distance between two re-scheduled overdue timeouts. */
+const REARM_THROTTLE_MS = 60_000;
+
 export default class WaitModel extends NodeModel {
   /**
    * Creates a new WaitModel instance.
@@ -61,30 +71,137 @@ export default class WaitModel extends NodeModel {
 
   /**
    * Starts the waiting period by recording the start time and scheduling a
-   * timeout event.
-   *
-   * The timeout copy carries the source event's envelope routing
-   * (`domain`/`subjectId`) so that, when it fires, it routes straight back to
-   * this instance's subject — the host never has to re-derive routing from the
-   * payload (no `eventExtractor` fallback required).
-   * @param event - The event that started the wait; source of both routing
-   *   (envelope `domain`/`subjectId`) and the payload carried forward
+   * timeout event for the deadline (see {@link scheduleTimeout}).
+   * @param event - The event that started the wait; its payload is carried
+   *   forward on the timeout
    */
   async startWaiting(event: Event) {
     this.updateState({ waitStartsAt: event.time });
+    const duration = this.getData().params.duration || 0;
+    await this.scheduleTimeout(event, event.time + duration, duration);
+  }
 
-    if (this.services.scheduler) {
-      const duration = this.getData().params.duration || 0;
-      const timeoutEvent: Event = {
-        id: `timeout_${this.getId()}_${Date.now()}`,
-        type: "system:timeout",
-        time: event.time + duration,
-        domain: event.domain,
-        subjectId: event.subjectId,
-        data: event.data,
-      };
-      await this.services.scheduler.schedule(timeoutEvent, duration);
+  /**
+   * Schedules this node's `system:timeout` through `services.scheduler`.
+   *
+   * The timeout is routed like a subscription delivery: its envelope carries
+   * the instance's `domain` / `subjectId` and `delivery` addressing
+   * (`workflowId`, `instanceId`, `nodeId`), so `WorkflowManager.processEvent`
+   * resumes exactly this instance and drops the timeout if the instance has
+   * completed or moved on. Without an instance identity (a `WorkflowModel`
+   * driven outside the manager) the timeout falls back to the source event's
+   * `domain` / `subjectId` only.
+   *
+   * The id is `timeout_<nodeId>_<instanceId>_<deadline>` — stable, so a
+   * transport may deduplicate retries of one schedule call — plus
+   * `_rearm_<time>` for a re-scheduled overdue timeout, which must not be
+   * deduplicated against the original.
+   *
+   * @param source - Event whose payload the timeout carries
+   * @param time - The deadline (the timeout's `event.time`)
+   * @param delayMs - Delay before the scheduler delivers it
+   * @param idSuffix - Appended to the id (re-armed timeouts)
+   */
+  protected async scheduleTimeout(
+    source: Event,
+    time: number,
+    delayMs: number,
+    idSuffix = ""
+  ) {
+    const scheduler = this.services.scheduler;
+    if (!scheduler) {
+      return;
     }
+    const instance = this.services.instance;
+    const addressed = Boolean(instance?.workflowId && instance?.instanceId);
+    const domain = instance?.domain ?? source.domain;
+    const subjectId = instance?.subjectId ?? source.subjectId;
+    const timeoutEvent: Event = {
+      id: addressed
+        ? `timeout_${this.getId()}_${instance!.instanceId}_${time}${idSuffix}`
+        : `timeout_${this.getId()}_${Date.now()}${idSuffix}`,
+      type: TIMEOUT_EVENT_TYPE,
+      time,
+      domain,
+      subjectId,
+      data: source.data,
+    };
+    if (addressed && subjectId != null) {
+      timeoutEvent.delivery = {
+        workflowId: instance!.workflowId,
+        instanceId: instance!.instanceId,
+        nodeId: this.getId(),
+        sourceSubjectId: subjectId,
+      };
+    }
+    await scheduler.schedule(timeoutEvent, delayMs);
+  }
+
+  /**
+   * Whether an event is a timeout this node may resolve on: an addressed
+   * `system:timeout` for this node, or an unaddressed one (scheduled before
+   * timeouts were addressed, or authored by the host), which keeps the old
+   * subject-wide meaning.
+   * @param event - The event being processed
+   */
+  isOwnTimeout(event: Event): boolean {
+    if (event.type !== TIMEOUT_EVENT_TYPE) {
+      return false;
+    }
+    return !event.delivery || event.delivery.nodeId === this.getId();
+  }
+
+  /**
+   * Decides whether an event resolves a pending wait.
+   *
+   * - The deadline must have passed (`isWaitComplete(event.time)`), which also
+   *   rejects a stale timeout from an earlier visit of this node.
+   * - With a scheduler, only a timeout ({@link isOwnTimeout}) resolves it. Any
+   *   other event past the deadline means the timeout is overdue (lost, late,
+   *   or dropped while the workflow was disabled): the node re-schedules it
+   *   at once (at most once a minute) and stays pending, so the wait resumes
+   *   on its timeout instead of feeding an unrelated event to the next nodes.
+   * - Without a scheduler there is no timeout to wait for; the first event
+   *   past the deadline resolves the wait, as before.
+   *
+   * @param event - The event being processed
+   * @returns True if the wait is over
+   */
+  protected async resolvesWait(event: Event): Promise<boolean> {
+    if (!this.isWaitComplete(event.time)) {
+      return false;
+    }
+    if (!this.services.scheduler || this.isOwnTimeout(event)) {
+      return true;
+    }
+    await this.rearmOverdueTimeout(event);
+    return false;
+  }
+
+  /**
+   * Re-schedules the timeout of a wait whose deadline has passed without it
+   * (delay 0), throttled to once a minute by event time.
+   * @param event - The (non-timeout) event that found the wait overdue
+   */
+  protected async rearmOverdueTimeout(event: Event) {
+    const state = this.getState() ?? {};
+    if (
+      state.timeoutRearmedAt !== undefined &&
+      event.time - state.timeoutRearmedAt < REARM_THROTTLE_MS
+    ) {
+      return;
+    }
+    const deadline = state.waitStartsAt + (this.getData().params.duration || 0);
+    this.updateState({ timeoutRearmedAt: event.time });
+    this.services.logger?.info("wait.timeout.rearmed", {
+      workflowId: this.services.instance?.workflowId,
+      instanceId: this.services.instance?.instanceId,
+      nodeId: this.getId(),
+      eventId: event.id,
+      eventType: event.type,
+      deadline,
+    });
+    await this.scheduleTimeout(event, deadline, 0, `_rearm_${event.time}`);
   }
 
   /**
@@ -113,16 +230,16 @@ export default class WaitModel extends NodeModel {
   /**
    * Processes events during the waiting period.
    * - First event: Starts waiting and returns false
-   * - Subsequent events: Checks if wait is complete
-   *   - If complete: Stops waiting and returns true
-   *   - If not complete: Returns false (still waiting)
+   * - Subsequent events: Checks if the wait is over ({@link resolvesWait})
+   *   - If over: Stops waiting and returns true
+   *   - Otherwise: Returns false (still waiting)
    * @param event - The event being processed
    * @returns True if wait is complete and event is accepted, false if still waiting
    */
   async acceptEvent(event: Event): Promise<boolean> {
     if (this.isWaiting()) {
       // Wait is over, stop waiting and accept event only if complete
-      if (this.isWaitComplete(event.time)) {
+      if (await this.resolvesWait(event)) {
         this.stopWaiting(event.time);
         return true;
       }

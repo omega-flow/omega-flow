@@ -20,6 +20,27 @@ Dynamic values: host scope extensions, a shared state-fields contract,
 - editor: the Options panel offers "Every match" (key
   `panels.options.frequencyEveryMatch`) and shows the interval field for it.
 
+**Addressed timeouts** (engine, types; closes #61)
+
+- `Wait` / `TriggerOrTimeout` schedule `system:timeout` with `delivery`
+  addressing (`workflowId`, `instanceId`, `nodeId`) and the instance's
+  `domain` / `subjectId`. `processEvent` routes it like a subscription delivery:
+  only that instance resumes, and the timeout is dropped if the instance has
+  completed or left the node. Timeout ids are now
+  `timeout_<nodeId>_<instanceId>_<deadline>` (stable for transport dedup;
+  re-armed ones add `_rearm_<time>`).
+- **Behaviour change:** a pending wait is resolved by its own timeout, no
+  longer by any event that arrives after the deadline. An unrelated event past
+  the deadline re-schedules the overdue timeout (delay 0, at most once a
+  minute, `wait.timeout.rearmed`) and the wait stays pending. Without a
+  scheduler the old rule (first event past the deadline) still applies.
+- `system:timeout` never starts a workflow.
+- Backward compatible with timeouts already scheduled by older versions: an
+  unaddressed `system:timeout` is still broadcast to the subject's active
+  instances and still resolves a pending wait past its deadline.
+- types: `TIMEOUT_EVENT_TYPE`. engine: `WaitModel.isOwnTimeout()`, protected
+  `resolvesWait()` / `scheduleTimeout()` / `rearmOverdueTimeout()`.
+
 **engine**
 
 - **`WorkflowManagerConfig.scopeExtensions`** (object or per-event factory,

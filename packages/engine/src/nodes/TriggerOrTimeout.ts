@@ -72,7 +72,8 @@ export default class TriggerOrTimeoutModel extends WaitModel {
   /**
    * Processes events, accepting either a matching trigger event or timeout completion.
    * - If {@link matchesTriggerEvent} accepts: Records `resolvedBy: "trigger"` and accepts
-   * - If already waiting and timeout elapsed: Records `resolvedBy: "timeout"` and accepts
+   * - If already waiting and its timeout arrived past the deadline
+   *   ({@link WaitModel.resolvesWait}): Records `resolvedBy: "timeout"` and accepts
    * - If not waiting: Starts waiting and returns false
    * @param event - The event being processed
    * @returns True if event matches trigger or timeout completed, false if still waiting
@@ -84,8 +85,9 @@ export default class TriggerOrTimeoutModel extends WaitModel {
       this.updateState({ resolvedBy: "trigger" });
       return true;
     } else if (this.isWaiting()) {
-      // Wait is over, stop waiting and accept only if complete
-      if (this.isWaitComplete(event.time)) {
+      // Timeout reached: resolved only by this node's timeout (see
+      // WaitModel.resolvesWait), not by any event past the deadline
+      if (await this.resolvesWait(event)) {
         this.stopWaiting(event.time);
         this.updateState({ resolvedBy: "timeout" });
         return true;

@@ -496,11 +496,22 @@ export default class DelayNode extends NodeModel {
     // First call — schedule timeout and start waiting
     this.setState({ waitStartedAt: event.time });
 
-    if (this.services.scheduler) {
+    const instance = this.services.instance;
+    if (this.services.scheduler && instance?.subjectId) {
       const timeoutEvent: Event = {
-        id: `timeout_${this.getId()}_${Date.now()}`,
+        id: `timeout_${this.getId()}_${instance.instanceId}_${event.time + delay}`,
         type: "system:timeout",
         time: event.time + delay,
+        domain: instance.domain,
+        subjectId: instance.subjectId,
+        // Address it to this instance and node: the manager resumes only this
+        // instance, and drops the timeout once it has left the node.
+        delivery: {
+          workflowId: instance.workflowId,
+          instanceId: instance.instanceId,
+          nodeId: this.getId(),
+          sourceSubjectId: instance.subjectId,
+        },
         data: event.data,
       };
       await this.services.scheduler.schedule(timeoutEvent, delay);
@@ -517,6 +528,13 @@ export default class DelayNode extends NodeModel {
 
 ::: tip
 When no scheduler is provided (e.g., in unit tests), `this.services.scheduler` is `undefined`. Always guard access with an `if` check so nodes degrade gracefully.
+:::
+
+::: tip
+A node that extends the built-in `WaitModel` gets addressed timeouts for free:
+call `this.startWaiting(event)` and `this.resolvesWait(event)`, or reuse
+`this.scheduleTimeout(source, time, delayMs)`. See
+[Timeouts are addressed](/guide/engine-execution#timeouts-are-addressed).
 :::
 
 ## Subscribing to cross-subject events

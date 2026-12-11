@@ -196,6 +196,42 @@ makes redelivery idempotent.
 See the [Event Subscriptions guide](/guide/event-subscriptions) for the full
 event flow and failure modes.
 
+### Timeouts are addressed
+
+`Wait` and `TriggerOrTimeout` schedule a `system:timeout` event
+(`TIMEOUT_EVENT_TYPE` in `@omega-flow/types`) for their deadline. Since 0.4.0
+it carries the same `delivery` envelope as a subscription delivery copy —
+`workflowId`, `instanceId` and the `nodeId` that scheduled it — plus the
+instance's `domain` / `subjectId`. When it fires, `processEvent` takes the
+targeted path above: only that instance is resumed, and the timeout is dropped
+(`delivery.dropped`, e.g. `reason: "node_advanced"`) if the instance has
+completed or left the node in the meantime. Other instances of the same
+subject — other workflows, or concurrent `every_match` instances — never see
+it, and a timeout never starts a workflow.
+
+A pending wait is resolved **by its timeout**, not by whatever event of the
+subject arrives after the deadline:
+
+| Event offered to a pending wait | Before the deadline | After the deadline |
+| --- | --- | --- |
+| Its own addressed `system:timeout` | stays pending (stale timeout of an earlier visit) | resolves the wait (`TriggerOrTimeout`: `timeout` handle) |
+| Unaddressed `system:timeout` (scheduled before 0.4.0, or host-authored) | stays pending | resolves the wait, as before |
+| Any other event (`TriggerOrTimeout`: one that is not its trigger) | stays pending | stays pending; the timeout is overdue, so the node **re-schedules it** with delay 0 (`wait.timeout.rearmed`, at most once a minute) |
+
+The re-arm covers timeouts that were lost, late, or dropped because the
+workflow was disabled when they fired: the next event of the subject brings
+the instance back on its own timeout instead of feeding an unrelated event to
+the following nodes. Without a configured scheduler (a `WorkflowModel` driven
+directly, e.g. in unit tests) there is no timeout to wait for, and the first
+event past the deadline still resolves the wait.
+
+**Upgrading with timeouts already scheduled.** Timeouts scheduled by an
+older version carry no `delivery`. They still route the old way — to every
+active instance of the subject — and a pending wait past its deadline still
+accepts them, so in-flight waits complete normally. They no longer start new
+instances. No migration is needed; the last of them drain within the longest
+configured wait duration.
+
 ## Using WorkflowModel Directly
 
 For simpler use cases or testing, you can use `WorkflowModel` directly:
@@ -470,7 +506,8 @@ filter and aggregate on it:
 | `subscription.matched` | info | An event matched a subscription and a delivery was scheduled |
 | `subscription.unresolved` | warn | A `match.subjectId` template could not be resolved |
 | `delivery.delivered` | info | A delivery copy reached its target instance |
-| `delivery.dropped` | warn | A delivery was discarded (see `meta.reason`) |
+| `delivery.dropped` | warn | A delivery or addressed timeout was discarded (see `meta.reason`) |
+| `wait.timeout.rearmed` | info | A pending wait found its timeout overdue and re-scheduled it |
 
 Every line carries the correlation ids it has available: `domain`, `subjectId`,
 `workflowId`, `instanceId`, plus `eventId` / `eventType` and `nodeId` where
