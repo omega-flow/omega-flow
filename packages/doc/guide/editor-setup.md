@@ -232,8 +232,8 @@ interface WorkflowOptions {
 }
 
 interface WorkflowFrequency {
-  type: "one_time" | "every_rematch";
-  interval?: number;  // seconds, for every_rematch
+  type: "one_time" | "every_rematch" | "every_match";
+  interval?: number;  // seconds, for every_rematch / every_match
 }
 ```
 

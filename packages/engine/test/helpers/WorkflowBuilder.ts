@@ -77,6 +77,11 @@ export class WorkflowBuilder {
     return this;
   }
 
+  everyMatch(interval?: number): this {
+    this.options.frequency = { type: "every_match", interval };
+    return this;
+  }
+
   build(): Workflow {
     return {
       id: this.id,

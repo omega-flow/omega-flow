@@ -4,8 +4,21 @@
 "@omega-flow/editor": minor
 ---
 
-Dynamic values: host scope extensions, a shared state-fields contract, and
-editor fixes.
+Dynamic values: host scope extensions, a shared state-fields contract,
+`every_match` frequency, and editor fixes.
+
+**Frequency `every_match`** (types, engine, editor)
+
+- New `WorkflowFrequency.type` **`every_match`**: every event that matches the
+  start node starts a new instance, concurrently with the subject's active
+  instances (e.g. one instance per order of the same customer). Active
+  instances are resumed first, so one event can both resume instance A and
+  start instance B. `interval` (optional) is counted from the most recent
+  start of any instance, active or completed. `one_time` stays the default.
+- types: new `WorkflowFrequencyType`; `WorkflowSchema` now validates
+  `options.frequency` (`type` enum, `interval >= 0`).
+- editor: the Options panel offers "Every match" (key
+  `panels.options.frequencyEveryMatch`) and shows the interval field for it.
 
 **engine**
 

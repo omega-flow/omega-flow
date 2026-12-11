@@ -49,8 +49,10 @@ Workflow configuration options.
 ### WorkflowFrequency
 
 ```typescript
+type WorkflowFrequencyType = "one_time" | "every_rematch" | "every_match";
+
 interface WorkflowFrequency {
-  type: "one_time" | "every_rematch";
+  type: WorkflowFrequencyType;
   interval?: number;
 }
 ```
@@ -59,12 +61,13 @@ Controls how often a subject can enter/re-enter a workflow.
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `type` | `"one_time" \| "every_rematch"` | Frequency type |
-| `interval` | `number` | Interval in seconds (for `every_rematch`) |
+| `type` | `WorkflowFrequencyType` | Frequency type |
+| `interval` | `number` | Minimum seconds between two starts (`every_rematch`, `every_match`) |
 
 **Frequency Types:**
 - `one_time` - Subject enters only the first time they meet trigger conditions
-- `every_rematch` - Subject can re-enter at specified intervals
+- `every_rematch` - Subject can re-enter after the previous instance completed, not more often than `interval` (measured from the start of the most recent completed instance)
+- `every_match` - Every matching event starts a new instance, concurrent with active ones; `interval` is measured from the most recent start of any instance
 
 ---
 

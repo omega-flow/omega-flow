@@ -243,11 +243,13 @@ Whether an event resumes an existing instance or starts a fresh one is governed 
 |------------------|------------------------------|
 | `one_time` (default) | The Subject has **never** matched the trigger before — neither active nor completed instances exist. |
 | `every_rematch` | No instance is currently active **and** at least `interval` seconds have passed since the most recent completed instance started. |
+| `every_match` | The event matches the start node, whatever instances are active, **and** at least `interval` seconds (if set) have passed since the most recent start of any instance. |
 
-Two consequences worth calling out:
+Consequences worth calling out:
 
-- **An active instance always blocks a new one.** Even with `every_rematch`, the Manager will not run two instances of the same workflow for the same Subject in parallel — the in-flight one must complete first.
-- **`one_time` is permanent.** Once a Subject has completed (or even started) the workflow, that workflow is closed for them forever. Use `every_rematch` if you need re-entry.
+- **With `one_time` and `every_rematch`, an active instance blocks a new one.** The Manager will not run two instances of the same workflow for the same Subject in parallel — the in-flight one must complete first.
+- **`every_match` runs instances side by side.** Every matching event starts its own instance (e.g. one per order of the same customer). Active instances are resumed first, then the start node is offered the event, so one event can both resume instance A and start instance B. Each instance then sees every later event of the Subject; a node that must only react to "its own" entity (the same order) has to filter on `services.instance.triggerEvent`, for example by overriding `TriggerModel.matchesTriggerEvent`.
+- **`one_time` is permanent.** Once a Subject has completed (or even started) the workflow, that workflow is closed for them forever. Use `every_rematch` or `every_match` if you need re-entry.
 
 See [Workflow Options → Frequency](#frequency) below for the full configuration.
 
@@ -274,7 +276,7 @@ interface Context {
 Each **Subject** (user, order, device, etc.) can have its own workflow instance with separate context. This allows:
 
 - Multiple subjects running the same workflow independently
-- Multiple workflow instances per subject (with `every_rematch`)
+- Multiple workflow instances per subject (one after another with `every_rematch`, concurrently with `every_match`)
 - Isolated state for each execution
 
 ## Workflow Options
@@ -285,7 +287,7 @@ Controls how often a subject can enter/re-enter a workflow:
 
 ```typescript
 interface WorkflowFrequency {
-  type: "one_time" | "every_rematch";
+  type: "one_time" | "every_rematch" | "every_match";
   interval?: number;  // seconds
 }
 ```
@@ -320,6 +322,25 @@ Subject can re-enter when they match trigger conditions again, but:
 - Not more often than the specified interval
 
 **Use case:** Re-engagement workflow - can restart every 7 days if user is inactive.
+
+#### Every Match
+
+```typescript
+{
+  frequency: {
+    type: "every_match",
+    interval: 60  // optional throttle, seconds
+  }
+}
+```
+
+Every event that matches the start node starts a new instance, even while
+other instances of the same workflow are active for the Subject. With
+`interval`, a new instance starts only if at least that many seconds have
+passed since the most recent start of any instance (active or completed).
+
+**Use case:** Order follow-up - one instance per order of the same customer,
+each waiting for its own order to be paid.
 
 ## Workflow Statuses
 

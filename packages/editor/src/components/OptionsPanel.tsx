@@ -3,7 +3,13 @@ import { useWorkflowEditorContext } from "../context/WorkflowEditorContext";
 import { useTranslation } from "../i18n";
 import { SelectField, DurationField, FieldGroup } from "../primitives";
 import type { OptionsPanelProps } from "../context/types";
-import type { WorkflowFrequency } from "@omega-flow/types";
+import type {
+  WorkflowFrequency,
+  WorkflowFrequencyType,
+} from "@omega-flow/types";
+
+/** Frequency types that take a minimum interval between starts. */
+const typesWithInterval: WorkflowFrequencyType[] = ["every_rematch", "every_match"];
 
 const panelStyle: React.CSSProperties = {
   backgroundColor: "var(--of-panel-bg, #fff)",
@@ -36,14 +42,19 @@ export function OptionsPanel({
   const frequencyOptions = [
     { value: "one_time", label: t("panels.options.frequencyOneTime") },
     { value: "every_rematch", label: t("panels.options.frequencyEveryRematch") },
+    { value: "every_match", label: t("panels.options.frequencyEveryMatch") },
   ];
 
   const handleFrequencyTypeChange = (type: string) => {
     const newFrequency: WorkflowFrequency = {
-      type: type as "one_time" | "every_rematch",
+      type: type as WorkflowFrequencyType,
     };
     if (type === "every_rematch") {
       newFrequency.interval = options.frequency?.interval ?? 3600;
+    } else if (type === "every_match" && options.frequency?.interval) {
+      // every_match starts an instance per matching event: no throttle unless
+      // one was already set.
+      newFrequency.interval = options.frequency.interval;
     }
     setOptions({ ...options, frequency: newFrequency });
   };
@@ -72,10 +83,11 @@ export function OptionsPanel({
             hint={t("panels.options.frequencyTypeHint")}
           />
 
-          {options.frequency?.type === "every_rematch" && (
+          {options.frequency &&
+            typesWithInterval.includes(options.frequency.type) && (
             <DurationField
               label={t("panels.options.intervalLabel")}
-              value={(options.frequency?.interval ?? 3600) * 1000}
+              value={(options.frequency.interval ?? 0) * 1000}
               onChange={handleIntervalChange}
               hint={t("panels.options.intervalHint")}
             />

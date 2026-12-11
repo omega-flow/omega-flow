@@ -80,7 +80,7 @@ await manager.processEvent(event);
 - Routing events to appropriate workflow instances
 - Starting new workflow instances based on trigger matching
 - Resuming existing workflow instances with new events
-- Enforcing frequency rules (one_time, every_rematch)
+- Enforcing frequency rules (one_time, every_rematch, every_match)
 - Persisting workflow state via WorkflowMemory
 
 ### Configuration
@@ -391,6 +391,26 @@ Ideal for:
 - Re-engagement campaigns
 - Periodic notifications
 - Recurring workflows
+
+### Every Match
+
+```typescript
+options: {
+  frequency: {
+    type: "every_match",
+    interval: 60  // Optional, seconds
+  }
+}
+```
+
+A new instance starts for every event the start node accepts, concurrently
+with active instances. For each workflow the Manager first resumes the active
+instances with the event, then offers it to the start node — so one event can
+both move instance A and start instance B. The optional `interval` is counted
+from the most recent start of any instance.
+
+Ideal for:
+- Per-order or per-ticket flows where one Subject has several in flight
 
 ## Context Structure
 

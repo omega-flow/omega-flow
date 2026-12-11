@@ -180,7 +180,7 @@ export interface ProcessEventResult {
  * - Routes incoming events to the appropriate workflow instances
  * - Manages workflow lifecycle (start, resume, complete)
  * - Handles state persistence via WorkflowMemory
- * - Enforces workflow frequency rules (one_time, every_rematch)
+ * - Enforces workflow frequency rules (one_time, every_rematch, every_match)
  *
  * Each combination of (domain, workflowId, subjectId) can have multiple
  * workflow instances depending on the frequency configuration.
@@ -550,6 +550,20 @@ export class WorkflowManager {
       }
 
       // No interval restriction or no completed instances - can start
+      return true;
+    }
+
+    if (frequency.type === "every_match") {
+      // Every matching event starts its own instance, concurrent with the
+      // active ones. The interval is measured from the most recent start of
+      // any instance, active or completed.
+      if (frequency.interval) {
+        const all = [...activeContexts, ...completedContexts];
+        if (all.length > 0) {
+          const lastStartedAt = Math.max(...all.map((ctx) => ctx.startedAt));
+          return Date.now() - lastStartedAt >= frequency.interval * 1000;
+        }
+      }
       return true;
     }
 
