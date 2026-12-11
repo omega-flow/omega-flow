@@ -16,6 +16,13 @@ three sources:
 | Current event | `event.` | `data` of the event being processed right now |
 | Trigger event | `trigger.` | `data` of the event that started this instance |
 | Node state | `state.<nodeId>.` | Any node's saved state, keyed by node id |
+| Host namespaces | e.g. `order.` | Added by the host through [scope extensions](/guide/scope-extensions) |
+
+`trigger` is the same event a node sees as `services.instance.triggerEvent`.
+While the start node evaluates an event, that event is the trigger candidate;
+if the start node does not fire, the instance has no trigger event. A context
+saved without a trigger event (older data) gets an empty `trigger`, never the
+current event.
 
 Paths use dot notation with optional array indices, e.g.
 `trigger.products[0].product_id`. The scope is rebuilt before every node call,
@@ -36,7 +43,7 @@ id, so you rarely type an id by hand.
 
 The picker knows which fields a node exposes from its type's
 `stateFields` declaration (see
-[NodeTypeDefinition](#custom-nodes)) — e.g. an Action node offers one entry
+[Declaring state fields](#declaring-state-fields)) — e.g. an Action node offers one entry
 per configured param under `resolvedParams`, a Condition offers its boolean
 `conditionResult`. Fields the type doesn't declare can still be referenced
 through the picker's *Custom path* entry.
@@ -85,8 +92,8 @@ state.<nodeId>.resolvedParams.<field>
 ### Subscription match
 
 The `match.subjectId` template of a cross-subject wait (see
-[Event Subscriptions](/guide/event-subscriptions)) resolves from `trigger.`
-and `state.` at park time:
+[Event Subscriptions](/guide/event-subscriptions)) resolves from `trigger.`,
+`state.` and host namespaces at park time:
 
 ```json
 { "event": "product.update", "match": { "subjectId": "product:{{state.action-17520001.resolvedParams.productId}}" } }
@@ -112,7 +119,9 @@ Condition facts opt into the scope with an explicit prefix:
 }
 ```
 
-- `state.` / `trigger.` / `event.` facts resolve against the scope.
+- `state.` / `trigger.` / `event.` facts — and facts of host namespaces
+  added by [scope extensions](/guide/scope-extensions) — resolve against the
+  scope.
 - An **unprefixed** fact (last row) keeps its legacy meaning — the current
   event's `data` — so existing workflows behave exactly as before.
 
@@ -130,7 +139,8 @@ Every `NodeModel` subclass inherits the machinery — nothing to wire up:
 ```typescript
 class MyNode extends NodeModel {
   async acceptEvent(event: Event): Promise<boolean> {
-    // The whole scope: { event, trigger, state }
+    // The whole scope: { event, trigger, state, ...host namespaces }
+    // (use `await this.loadScope()` when you need lazy host namespaces)
     const scope = this.getScope();
 
     // One value, template-aware and typed
@@ -152,30 +162,63 @@ suspended and resumed.
 
 ### Declaring state fields
 
-Declare what your node writes to state in its `NodeTypeDefinition`, so the
-dynamic value picker can offer those fields to users. Use the plain array
-form for fixed fields, or the function form when the fields depend on the
-node's configuration:
+A node's state fields are a contract shared by the engine and the editor,
+defined in `@omega-flow/types`:
 
 ```typescript
+interface StateFieldDefinition {
+  path: string;          // under state.<nodeId>, e.g. "result.score"
+  label?: string;
+  labelKey?: string;     // translation key for the label
+  type?: "string" | "number" | "boolean" | "object" | "array" | "any";
+}
+
+type StateFieldsDeclaration =
+  | StateFieldDefinition[]
+  | ((node: Node) => StateFieldDefinition[]);
+```
+
+Declare a node's fields **once**, in a React-free module, and use the same
+declaration on both sides — the engine model that writes the state and the
+editor definition that offers it in the picker:
+
+```typescript
+// shared/myNode.ts
+import type { StateFieldsDeclaration } from "@omega-flow/types";
+
+export const myNodeStateFields: StateFieldsDeclaration = [
+  { path: "result.status", type: "string" },
+  { path: "result.score", type: "number", label: "Score" },
+];
+
+// engine
+class MyNodeModel extends NodeModel {
+  static stateFields = myNodeStateFields;
+  // ...
+}
+
+// editor
 const myNodeType: NodeTypeDefinition = {
   type: "MyNode",
   // ...
-  stateFields: [
-    { path: "result.status", type: "string" },
-    { path: "result.score", type: "number", label: "Score" },
-  ],
+  stateFields: myNodeStateFields,
 };
+```
 
-// Function form — e.g. the built-in Action exposes one field per param:
+Use the function form when the fields depend on the node's configuration —
+e.g. the built-in Action exposes one field per param:
+
+```typescript
 stateFields: (node) =>
   Object.keys(node.data?.params ?? {}).map((key) => ({
     path: `resolvedParams.${key}`,
   })),
 ```
 
-Nodes whose type declares nothing still work at runtime — the picker just
-offers a *Custom path* entry instead of a field list.
+On the engine side the declaration is descriptive: `node.getStateFields()`
+returns it for the concrete node, and nothing validates state writes
+against it. Nodes whose type declares nothing still work at runtime — the
+picker just offers a *Custom path* entry instead of a field list.
 
 ### Dynamic value inputs
 

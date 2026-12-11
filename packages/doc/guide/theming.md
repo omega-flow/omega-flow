@@ -279,6 +279,9 @@ This is useful for:
 --of-panel-title-color: var(--of-color-text-secondary);
 --of-panel-title-size: var(--of-font-size-sm);
 
+/* Popover (menus above dialogs, e.g. the dynamic value picker) */
+--of-popover-z-index: 10100;
+
 /* Field */
 --of-field-bg: var(--of-color-bg-primary);
 --of-field-border: var(--of-color-border-primary);

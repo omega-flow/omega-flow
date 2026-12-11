@@ -1,0 +1,52 @@
+---
+"@omega-flow/types": minor
+"@omega-flow/engine": minor
+"@omega-flow/editor": minor
+---
+
+Dynamic values: host scope extensions, a shared state-fields contract, and
+editor fixes.
+
+**engine**
+
+- **`WorkflowManagerConfig.scopeExtensions`** (object or per-event factory,
+  like `nodeServices`) adds host namespaces such as `order` or `client` to the
+  resolution scope, next to `event`, `trigger` and `state`. They work in
+  condition facts and values, action params and subscription match templates.
+  A function value is a lazy loader (sync or async), called only when a node
+  references the namespace and at most once per event per instance; a failing
+  loader logs `scope.extension.failed` and resolves to `undefined`. `event`,
+  `trigger` and `state` cannot be overridden (`scope.extension.reserved`).
+  `WorkflowModel` takes the same option as a new 4th constructor argument.
+- `NodeModel.loadScope()` and `resolveParamsAsync()` load lazy namespaces in
+  custom nodes; `getScope()` stays synchronous. `getSubscription()` may now
+  return a Promise (the manager awaits it). New exports: `findScopeReferences`,
+  `findConditionScopeReferences`, `scopeNamespaceOf`,
+  `ENGINE_SCOPE_NAMESPACES` and the extension types.
+- **One trigger event.** The scope's `trigger` and
+  `services.instance.triggerEvent` now always hold the same event: the
+  captured trigger event, or — while the start node evaluates — the trigger
+  candidate (cleared again if the start node does not fire). Behaviour
+  changes: `services.instance.triggerEvent` is now set on the start node, and
+  a context without a trigger event (saved by older versions) gets an empty
+  `trigger` instead of the current event.
+- Node models accept `static stateFields` (the editor's declaration), read
+  with `getStateFields()`.
+
+**types**
+
+- `StateFieldDefinition`, `StateFieldType`, `StateFieldsDeclaration` and
+  `resolveStateFields` move here from the editor, so engine and editor share
+  one declaration.
+
+**editor**
+
+- Re-exports `StateFieldDefinition` (unchanged) and `StateFieldsDeclaration`.
+- The dynamic value picker menu is portaled into the theme container with
+  `position: fixed`, flips upwards when needed and closes on scroll / resize;
+  it is no longer clipped inside the condition builder dialog or scrolling
+  panels. New theme variable `--of-popover-z-index`.
+- The Condition node on the canvas shows the rule count of the `groups`
+  format instead of "No rules".
+- Opening a workflow no longer marks it as having unsaved changes (ReactFlow's
+  initial node measurements were counted as edits).

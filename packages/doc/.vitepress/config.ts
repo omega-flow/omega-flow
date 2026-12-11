@@ -1,6 +1,15 @@
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
+  markdown: {
+    // Inline code often shows dynamic-value templates (`{{event.x}}`); keep
+    // Vue from compiling them as interpolations.
+    config: (md) => {
+      const render = md.renderer.rules.code_inline!
+      md.renderer.rules.code_inline = (tokens, idx, options, env, self) =>
+        render(tokens, idx, options, env, self).replace(/^<code/, '<code v-pre')
+    }
+  },
   title: 'Omega Flow',
   description: 'Documentation for Omega Flow workflow engine and editor',
   base: '/omega-flow/',
@@ -24,6 +33,7 @@ export default defineConfig({
           items: [
             { text: 'Executing Workflows', link: '/guide/engine-execution' },
             { text: 'Dynamic Values', link: '/guide/dynamic-values' },
+            { text: 'Scope Extensions', link: '/guide/scope-extensions' },
             { text: 'Event Subscriptions', link: '/guide/event-subscriptions' },
             { text: 'Custom Nodes (Engine)', link: '/guide/engine-custom-nodes' }
           ]

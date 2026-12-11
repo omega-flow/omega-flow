@@ -481,6 +481,15 @@ picker inserts a complete `state.<nodeId>.<path>` reference (ids, never
 names, so renames are safe), with a *Custom path* entry for undeclared
 fields. The node list comes from the editor context when available.
 
+The picker menu is rendered in a portal — into the closest editor theme
+container (`[data-omega-flow-theme]` or `.omega-flow-editor`, else
+`document.body`), so `--of-*` variables still apply — with `position: fixed`
+next to the field. It is never clipped by scrolling dialogs or panels, opens
+upwards when there is no room below, and closes on outside click, scroll and
+resize. Its stacking order is `--of-popover-z-index` (default `10100`, above
+the condition builder dialog). Avoid a CSS `transform` on the theme container
+itself, which would turn `position: fixed` into container-relative.
+
 ### Props
 
 ```typescript

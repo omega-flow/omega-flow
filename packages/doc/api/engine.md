@@ -24,6 +24,7 @@ new WorkflowManager(config: WorkflowManagerConfig)
 | `eventExtractor` | `(event: Event) => [string, string]` *(optional)* | Fallback to derive `[domain, subjectId]` from events without explicit envelope routing. Events carrying top-level `domain`/`subjectId` route by them directly (the extractor is not called); an event with neither is a routing error |
 | `logger` | `Logger \| ((event: Event) => Logger)` *(optional)* | Where the engine writes lifecycle output. A function is resolved once per event, so a shared manager can log through a per-tenant child logger. Defaults to [`defaultLogger`](#logger) |
 | `nodeServices` | `NodeServicesExtension \| ((context: NodeServicesContext) => NodeServicesExtension)` *(optional)* | Extra services merged into every node's `this.services`. A function is called once per workflow the event is routed to. Engine-owned keys always win |
+| `scopeExtensions` | `ScopeExtensions \| ((context: NodeServicesContext) => ScopeExtensions)` *(optional)* | Host namespaces added to the [dynamic value](/guide/dynamic-values) resolution scope. Function values are lazy (possibly async) loaders run only when referenced, at most once per event per instance. `event` / `trigger` / `state` cannot be overridden. See [Scope Extensions](/guide/scope-extensions) |
 
 ### Methods
 
@@ -123,7 +124,12 @@ Executes a single workflow instance. Manages the lifecycle of workflow execution
 ### Constructor
 
 ```typescript
-new WorkflowModel(workflow: Workflow, nodeModels: NodeModelRegistry, services?: NodeServices)
+new WorkflowModel(
+  workflow: Workflow,
+  nodeModels: NodeModelRegistry,
+  services?: NodeServices,
+  options?: WorkflowModelOptions
+)
 ```
 
 | Parameter | Type | Description |
@@ -131,6 +137,7 @@ new WorkflowModel(workflow: Workflow, nodeModels: NodeModelRegistry, services?: 
 | `workflow` | `Workflow` | The workflow definition to execute |
 | `nodeModels` | `NodeModelRegistry` | Map of node type names to their classes |
 | `services` | `NodeServices` | Optional services bag injected into all nodes |
+| `options` | `WorkflowModelOptions` | Optional settings: `{ scopeExtensions?: ScopeExtensions }` (see [Scope Extensions](/guide/scope-extensions)) |
 
 ### Properties
 
@@ -315,8 +322,21 @@ getScope(): ResolutionScope
 ```
 
 The current [dynamic value](/guide/dynamic-values) resolution scope
-(`{ event, trigger, state }`). Provided by the `WorkflowModel` while an event
-is being processed; empty outside a workflow run.
+(`{ event, trigger, state }` plus host [scope extensions](/guide/scope-extensions)).
+Provided by the `WorkflowModel` while an event is being processed; empty
+outside a workflow run. Lazy host namespaces are `undefined` until loaded
+with `loadScope()`.
+
+#### loadScope
+
+```typescript
+loadScope(namespaces?: Iterable<string>): Promise<ResolutionScope>
+```
+
+Loads the lazy [scope extension](/guide/scope-extensions) namespaces the node
+needs and returns the fresh scope. Without arguments it loads the namespaces
+referenced by `{{…}}` templates anywhere in the node's `data`. Each namespace
+is loaded at most once per event per instance; unknown names are ignored.
 
 #### resolveValue
 
@@ -338,6 +358,28 @@ resolveParams(): any
 
 Returns `data.params` with every template placeholder deep-resolved against
 the current scope. Never mutates the node definition.
+
+#### resolveParamsAsync
+
+```typescript
+resolveParamsAsync(): Promise<any>
+```
+
+Like `resolveParams()`, but first loads the lazy scope namespaces the params
+reference. The built-in Action uses it for `resolvedParams`.
+
+#### Static: stateFields / getStateFields
+
+```typescript
+static stateFields?: StateFieldsDeclaration;
+getStateFields(): StateFieldDefinition[];
+```
+
+The fields the node type writes into its state — the same
+[declaration](/api/types#statefieldsdeclaration) the editor's
+`NodeTypeDefinition.stateFields` takes, so a host declares it once and uses
+it on both sides. `getStateFields()` evaluates it for the concrete node.
+Descriptive only: the engine does not validate state writes against it.
 
 #### getState
 
@@ -426,7 +468,9 @@ Determines the next node to execute. Must be overridden by subclasses.
 #### getSubscription
 
 ```typescript
-getSubscription(context: Context): SubscriptionRequest | null
+getSubscription(
+  context: Context
+): SubscriptionRequest | null | Promise<SubscriptionRequest | null>
 ```
 
 Declares the cross-subject [event subscription](/guide/event-subscriptions)
@@ -436,8 +480,9 @@ node (only when a `SubscriptionStore` is configured); the manager registers
 and cleans up the subscription — nodes only declare interest.
 
 The base implementation returns `null` (no subscription). Built-in `Trigger`
-and `TriggerOrTimeout` implement it from their `params.match` section; custom
-nodes can override it freely.
+and `TriggerOrTimeout` implement it (async) from their `params.match`
+section; custom nodes can override it freely, sync or async — the manager
+awaits the result.
 
 ```typescript
 interface SubscriptionRequest {
@@ -537,7 +582,7 @@ interface NodeInstanceInfo {
 }
 ```
 
-Maintained by the engine: `instanceId` is published on `start()`, `triggerEvent` when the start node fires and on every context restore. All nodes of one run share the same object, so they always observe the current values.
+Maintained by the engine: `instanceId` is published on `start()`, `triggerEvent` on every context restore and when the start node fires. While the start node evaluates an event, `triggerEvent` holds that event (the trigger candidate) and is cleared again if the start node does not fire. It is always the same event as the resolution scope's `trigger`. All nodes of one run share the same object, so they always observe the current values.
 
 ### NodeServicesContext
 
@@ -579,8 +624,14 @@ interface Logger {
 
 | Export | Description |
 |--------|-------------|
-| `evaluateConditions(conditions, facts)` | Evaluates the editor's `Conditions` format against a facts object. Custom Condition nodes use it to run the same rules over their own facts instead of `event.data` |
+| `evaluateConditions(conditions, facts, scope?)` | Evaluates the editor's `Conditions` format against a facts object. Custom Condition nodes use it to run the same rules over their own facts instead of `event.data`. With a `scope`, facts whose first segment is a scope namespace resolve against it |
+| `findConditionScopeReferences(conditions)` | Scope namespaces a `Conditions` tree references (fact roots and value templates) — pass to `loadScope()` |
 | `resolveTemplate(template, values)` | Resolves `{{path}}` placeholders against a values object |
+| `resolveValue` / `resolveDeep` / `resolvePath` | Resolve one value / a params structure / a dot path against a scope |
+| `buildResolutionScope(nodes, event, triggerEvent, extensions?)` | Builds a `ResolutionScope`; extension keys colliding with `event` / `trigger` / `state` are ignored |
+| `findScopeReferences(value)` | Namespaces referenced by `{{…}}` templates anywhere in a value |
+| `ENGINE_SCOPE_NAMESPACES` | `["event", "trigger", "state"]` |
+| Types: `ResolutionScope`, `ScopeExtensions`, `ScopeNamespaceLoader`, `ScopeLoaderContext`, `WorkflowModelOptions` | See [Scope Extensions](/guide/scope-extensions) |
 
 ---
 

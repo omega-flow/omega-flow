@@ -267,6 +267,42 @@ A record of workflow execution events.
 
 ---
 
+### StateFieldDefinition
+
+```typescript
+interface StateFieldDefinition {
+  path: string;                     // path under state.<nodeId>, e.g. "resolvedParams.price"
+  label?: string;                   // display label (defaults to path)
+  labelKey?: string;                // optional translation key for the label
+  type?: StateFieldType;            // "string" | "number" | "boolean" | "object" | "array" | "any"
+}
+```
+
+One field a node type promises to write into its state at runtime — the
+contract behind `{{state.<nodeId>.<path>}}` references. See
+[Dynamic Values](/guide/dynamic-values#declaring-state-fields).
+
+### StateFieldsDeclaration
+
+```typescript
+type StateFieldsDeclaration =
+  | StateFieldDefinition[]
+  | ((node: Node) => StateFieldDefinition[]);
+
+function resolveStateFields(
+  declaration: StateFieldsDeclaration | undefined | null,
+  node: Node
+): StateFieldDefinition[];
+```
+
+How a node type declares its state fields. Accepted by the engine
+(`static stateFields` on a `NodeModel`) and by the editor
+(`NodeTypeDefinition.stateFields`), so a host declares a node's fields once
+in a React-free module. `resolveStateFields` evaluates the function form for
+one node (empty list when missing or when the function throws).
+
+---
+
 ## Editor Types (@omega-flow/editor)
 
 ### NodeTypeDefinition
@@ -282,9 +318,7 @@ interface NodeTypeDefinition {
   targetHandles: HandleDefinition[];
   ViewComponent: ComponentType<NodeViewProps>;
   DetailComponent: ComponentType<NodeDetailProps>;
-  stateFields?:
-    | StateFieldDefinition[]
-    | ((node: Node) => StateFieldDefinition[]);
+  stateFields?: StateFieldsDeclaration;
 }
 ```
 
@@ -301,25 +335,15 @@ Complete definition of a node type.
 | `targetHandles` | `HandleDefinition[]` | Input handles |
 | `ViewComponent` | `ComponentType` | Canvas render component |
 | `DetailComponent` | `ComponentType` | Properties panel component |
-| `stateFields` | `StateFieldDefinition[] \| fn` | State fields exposed to the [dynamic value](/guide/dynamic-values) picker; function form derives them from the node's configuration |
+| `stateFields` | `StateFieldsDeclaration` | State fields exposed to the [dynamic value](/guide/dynamic-values) picker; function form derives them from the node's configuration |
 
 ---
 
 ### StateFieldDefinition
 
-```typescript
-interface StateFieldDefinition {
-  path: string;                     // path under state.<nodeId>, e.g. "resolvedParams.price"
-  label?: string;                   // display label (defaults to path)
-  labelKey?: string;                // optional translation key for the label
-  type?: "string" | "number" | "boolean" | "object" | "array" | "any";
-}
-```
-
-One field a node type promises to write into its state at runtime. Drives
-the dynamic value picker: users choose from declared fields when inserting a
-`state.<nodeId>.<path>` reference. See
-[Dynamic Values](/guide/dynamic-values).
+Moved to `@omega-flow/types` — see [StateFieldDefinition](#statefielddefinition-1)
+under Core Types. `@omega-flow/editor` re-exports it (and
+`StateFieldsDeclaration`) unchanged.
 
 ---
 
