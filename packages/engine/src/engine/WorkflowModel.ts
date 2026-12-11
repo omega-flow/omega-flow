@@ -17,7 +17,25 @@ import NodeModel from "./NodeModel";
 import EdgeModel from "./EdgeModel";
 import type { NodeServices, NodeInstanceInfo } from "./NodeServices";
 import { type Logger, defaultLogger } from "./Logger";
-import { buildResolutionScope } from "./resolutionScope";
+import {
+  type ResolutionScope,
+  ENGINE_SCOPE_NAMESPACES,
+  buildResolutionScope,
+  buildStateScope,
+} from "./resolutionScope";
+import type { ScopeExtensions } from "./scopeExtensions";
+
+/**
+ * Optional settings of a {@link WorkflowModel}, next to its services.
+ */
+export interface WorkflowModelOptions {
+  /**
+   * Host namespaces added to the resolution scope (see
+   * {@link ScopeExtensions}). The WorkflowManager fills this from
+   * `WorkflowManagerConfig.scopeExtensions`.
+   */
+  scopeExtensions?: ScopeExtensions;
+}
 
 /**
  * Core workflow execution engine that manages the lifecycle of a single workflow instance.
@@ -98,16 +116,39 @@ class WorkflowModel {
    */
   services: NodeServices;
 
+  /** Host scope namespaces (eager values and lazy loaders), engine keys removed */
+  #scopeExtensions: ScopeExtensions = {};
+
+  /** Lazy namespaces loaded for {@link #scopeEvent}, by name */
+  #loadedNamespaces = new Map<string, unknown>();
+
+  /** In-flight loads for {@link #scopeEvent}, so concurrent callers share one */
+  #loadingNamespaces = new Map<string, Promise<void>>();
+
+  /** The event the lazy-namespace cache belongs to */
+  #scopeEvent?: Event;
+
+  /**
+   * The event the start node is evaluating while the instance has not
+   * started yet. It is the instance's trigger candidate: exposed as
+   * `trigger` in the scope and as `services.instance.triggerEvent`, and
+   * becomes {@link triggerEvent} if the start node fires.
+   */
+  #triggerCandidate?: Event;
+
   /**
    * Creates a new WorkflowModel instance from a workflow definition.
    * @param workflow - The workflow definition to execute
    * @param nodeModels - Map of node type names to their NodeModel classes
+   * @param services - Services shared with every node (see {@link NodeServices})
+   * @param options - Optional settings, e.g. host scope extensions
    * @throws Error if workflow is invalid or missing required nodes
    */
   constructor(
     workflow: Workflow,
     nodeModels: Record<string, typeof NodeModel>,
-    services?: NodeServices
+    services?: NodeServices,
+    options?: WorkflowModelOptions
   ) {
     const ajv = new Ajv();
     const validate = ajv.compile(WorkflowSchema);
@@ -128,6 +169,17 @@ class WorkflowModel {
       workflowId: workflow.id,
       instanceId: "",
     } as NodeInstanceInfo;
+
+    for (const [name, value] of Object.entries(options?.scopeExtensions ?? {})) {
+      if (ENGINE_SCOPE_NAMESPACES.includes(name)) {
+        (this.services.logger ?? defaultLogger).warn(
+          "scope.extension.reserved",
+          { workflowId: workflow.id, namespace: name }
+        );
+        continue;
+      }
+      this.#scopeExtensions[name] = value;
+    }
 
     // TODO: import this function from @omega-flow/types
     function nodeHasType(node: Node): node is Node & { type: string } {
@@ -333,19 +385,35 @@ class WorkflowModel {
       throw new Error("Current node not set");
     }
 
+    // Lazy namespaces are loaded once per event; a new event starts afresh.
+    if (this.#scopeEvent !== event) {
+      this.#scopeEvent = event;
+      this.#loadedNamespaces.clear();
+      this.#loadingNamespaces.clear();
+    }
+
+    // Before the start node fires the instance has no trigger event yet; the
+    // event the start node evaluates is the trigger candidate. Scope and
+    // services.instance read it from the same place (#currentTriggerEvent).
+    this.#triggerCandidate =
+      !this.triggerEvent && currentNode.equals(this.getStartNode())
+        ? event
+        : undefined;
+    this.#refreshInstanceInfo();
+
     // Provide the resolution scope for dynamic values ({{...}} templates,
     // prefixed condition facts). A provider — not a snapshot — so state
     // written earlier in this event's processing chain is always visible.
-    // Before the start node fires, triggerEvent is not captured yet; the
-    // event being processed is the trigger candidate, so fall back to it.
-    currentNode.scopeProvider = () =>
-      buildResolutionScope(this.nodes, event, this.triggerEvent ?? event);
+    currentNode.scopeProvider = () => this.#buildScope(event);
+    currentNode.scopeLoader = (namespaces) =>
+      this.#loadNamespaces(namespaces, event);
 
     // Accept and process the event
     const processed = await currentNode.acceptEvent(event);
 
     // If node doesn't accept or isn't finished, set status to waiting and return
     if (!processed) {
+      this.#clearTriggerCandidate();
       this.status = WorkflowStatus.Waiting;
       return;
     }
@@ -358,6 +426,7 @@ class WorkflowModel {
     // If the next node is the same as the current node, we're done with this event
     // TODO: Should this works? If node is not accepting event it returns early, but when it accept it should move to next node
     if (currentNode.equals(nextNode)) {
+      this.#clearTriggerCandidate();
       this.status = WorkflowStatus.Waiting;
       return;
     }
@@ -440,6 +509,7 @@ class WorkflowModel {
   #startWorkflow(event: Event) {
     // Capture the trigger event so later nodes can resolve values from it
     this.triggerEvent = event;
+    this.#triggerCandidate = undefined;
     this.#refreshInstanceInfo();
     // History
     this.history.push({
@@ -511,7 +581,111 @@ class WorkflowModel {
       return;
     }
     info.instanceId = this.instanceId;
-    info.triggerEvent = this.triggerEvent;
+    info.triggerEvent = this.#currentTriggerEvent();
+  }
+
+  /**
+   * The single source of the instance's trigger event: the captured trigger
+   * event once the start node fired, the trigger candidate while the start
+   * node evaluates, otherwise undefined. Both the resolution scope's
+   * `trigger` and `services.instance.triggerEvent` read it.
+   */
+  #currentTriggerEvent(): Event | undefined {
+    return this.triggerEvent ?? this.#triggerCandidate;
+  }
+
+  /** Drop the trigger candidate once the start node did not fire. */
+  #clearTriggerCandidate() {
+    if (this.#triggerCandidate) {
+      this.#triggerCandidate = undefined;
+      this.#refreshInstanceInfo();
+    }
+  }
+
+  /**
+   * The resolution scope for one node call: engine namespaces plus host
+   * scope extensions (eager values as configured, lazy ones once loaded,
+   * `undefined` before that).
+   */
+  #buildScope(event: Event): ResolutionScope {
+    const extensions: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(this.#scopeExtensions)) {
+      extensions[name] =
+        typeof value === "function"
+          ? this.#scopeEvent === event
+            ? this.#loadedNamespaces.get(name)
+            : undefined
+          : value;
+    }
+    return buildResolutionScope(
+      this.nodes,
+      event,
+      this.#currentTriggerEvent(),
+      extensions
+    );
+  }
+
+  /**
+   * Load the requested lazy namespaces for the current event. Each loader
+   * runs at most once per event; a failing loader is logged and its
+   * namespace stays `undefined` for that event.
+   */
+  async #loadNamespaces(namespaces: string[], event: Event): Promise<void> {
+    if (this.#scopeEvent !== event) {
+      return;
+    }
+    const pending: Promise<void>[] = [];
+    for (const name of new Set(namespaces)) {
+      const loader = this.#scopeExtensions[name];
+      if (typeof loader !== "function" || this.#loadedNamespaces.has(name)) {
+        continue;
+      }
+      let loading = this.#loadingNamespaces.get(name);
+      if (!loading) {
+        loading = this.#runLoader(name, loader as (ctx: unknown) => unknown, event);
+        this.#loadingNamespaces.set(name, loading);
+      }
+      pending.push(loading);
+    }
+    await Promise.all(pending);
+  }
+
+  async #runLoader(
+    name: string,
+    loader: (ctx: unknown) => unknown,
+    event: Event
+  ): Promise<void> {
+    let value: unknown;
+    try {
+      value = await loader({
+        event,
+        triggerEvent: this.#currentTriggerEvent(),
+        state: buildStateScope(this.nodes),
+        instance: this.services.instance!,
+        services: this.services,
+      });
+    } catch (error) {
+      value = undefined;
+      const logger: Logger = this.services.logger ?? defaultLogger;
+      const { domain, subjectId, workflowId, instanceId } =
+        this.services.instance ?? {};
+      logger.warn("scope.extension.failed", {
+        domain,
+        subjectId,
+        workflowId,
+        instanceId,
+        namespace: name,
+        eventId: event.id,
+        eventType: event.type,
+        error:
+          error instanceof Error
+            ? { name: error.name, message: error.message }
+            : { message: String(error) },
+      });
+    }
+    if (this.#scopeEvent === event) {
+      this.#loadedNamespaces.set(name, value);
+    }
   }
 
   /**

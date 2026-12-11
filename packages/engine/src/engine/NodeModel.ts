@@ -6,6 +6,7 @@ import type { NodeServices } from "./NodeServices";
 import {
   type ResolutionScope,
   emptyResolutionScope,
+  findScopeReferences,
 } from "./resolutionScope";
 import { resolveValue, resolveDeep } from "../nodes/templateResolver";
 
@@ -84,6 +85,13 @@ class NodeModel {
   scopeProvider: (() => ResolutionScope) | null = null;
 
   /**
+   * Loader of lazy scope namespaces (host scope extensions), set by the
+   * WorkflowModel next to {@link scopeProvider}. Use {@link loadScope}
+   * instead of calling it directly.
+   */
+  scopeLoader: ((namespaces: string[]) => Promise<void>) | null = null;
+
+  /**
    * Creates a new NodeModel instance.
    * @param node - The node definition from the workflow
    * @throws Error if node is missing or doesn't have an id
@@ -140,6 +148,30 @@ class NodeModel {
   }
 
   /**
+   * Loads the lazy scope namespaces a node needs (host scope extensions,
+   * e.g. `order` fetched over an API) and returns the fresh scope.
+   *
+   * Lazy namespaces are `undefined` in {@link getScope} until loaded; each
+   * is loaded at most once per event per instance. Engine namespaces
+   * (`event`, `trigger`, `state`) are always present and need no loading.
+   *
+   * @param namespaces - Namespaces to load. When omitted, the namespaces
+   *          referenced by `{{…}}` templates anywhere in this node's `data`
+   *          are loaded. Unknown names are ignored.
+   */
+  async loadScope(namespaces?: Iterable<string>): Promise<ResolutionScope> {
+    if (this.scopeLoader) {
+      const names = namespaces
+        ? [...namespaces]
+        : findScopeReferences(this.getData());
+      if (names.length > 0) {
+        await this.scopeLoader(names);
+      }
+    }
+    return this.getScope();
+  }
+
+  /**
    * Resolves a single value that may contain `{{path}}` placeholders against
    * the current scope. A string that is exactly one placeholder keeps the
    * resolved value's type (`"{{state.fetch.count}}"` → number); embedded
@@ -153,9 +185,22 @@ class NodeModel {
    * Returns this node's `data.params` with every `{{path}}` placeholder
    * resolved against the current scope (deep walk through objects/arrays).
    * The node definition itself is never mutated.
+   *
+   * Lazy host namespaces must be loaded first — see
+   * {@link resolveParamsAsync}, which does both.
    */
   resolveParams(): any {
     return resolveDeep(this.getData().params ?? {}, this.getScope());
+  }
+
+  /**
+   * Like {@link resolveParams}, but first loads the lazy scope namespaces
+   * the params reference (host scope extensions).
+   */
+  async resolveParamsAsync(): Promise<any> {
+    const params = this.getData().params ?? {};
+    const scope = await this.loadScope(findScopeReferences(params));
+    return resolveDeep(params, scope);
   }
 
   /**
@@ -319,11 +364,16 @@ class NodeModel {
    * space. Built-in Trigger / TriggerOrTimeout nodes implement it from their
    * `params.match` configuration.
    *
+   * May be async (the manager awaits it), e.g. to `await this.loadScope()`
+   * when the subscription is built from lazy host namespaces.
+   *
    * @param _context - The instance's context (e.g. to resolve values from
    *          the trigger event captured in `context.triggerEvent`)
    * @returns The subscription to register, or null for none
    */
-  getSubscription(_context: Context): SubscriptionRequest | null {
+  getSubscription(
+    _context: Context
+  ): SubscriptionRequest | null | Promise<SubscriptionRequest | null> {
     return null;
   }
 

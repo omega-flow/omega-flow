@@ -1,5 +1,6 @@
 import type { Context } from "@omega-flow/types";
 
+import type { ResolutionScope } from "../engine/resolutionScope";
 import type { SubscriptionRequest } from "../engine/NodeModel";
 import { type Logger, defaultLogger } from "../engine/Logger";
 import { SUBSCRIPTION_WILDCARD } from "../manager/SubscriptionStore";
@@ -23,7 +24,7 @@ export interface MatchParams {
    * `product:{{state.<nodeId>.resolvedParams.productId}}`. Placeholders are
    * resolved at park time: `trigger` is the data of the event that started
    * the instance, `state` is the saved state of the workflow's nodes (keyed
-   * by node id).
+   * by node id), and host scope-extension namespaces are available too.
    * Omit for a wildcard subscription (any event of that type in the domain).
    */
   subjectId?: string;
@@ -43,7 +44,9 @@ export interface MatchParams {
  * no subscription is registered, so the instance can only resume via its
  * own subject's events (e.g. the node's timeout).
  *
- * @param stateScope - Saved node states keyed by node id / name, for `{{state.…}}`.
+ * @param scope - The node's resolution scope (`trigger`, `state`, host
+ *          namespaces …). When omitted, `trigger` falls back to
+ *          `context.triggerEvent` and nothing else resolves.
  * @param logger - Where the unresolved-template warning goes. Built-in nodes
  *          pass `this.services.logger`; falls back to the default logger.
  */
@@ -51,7 +54,7 @@ export function resolveSubscriptionFromParams(
   params: { event?: string; duration?: number; match?: MatchParams } | undefined,
   context: Context,
   nodeId: string,
-  stateScope?: Record<string, unknown>,
+  scope?: ResolutionScope,
   logger: Logger = defaultLogger
 ): SubscriptionRequest | null {
   const match = params?.match;
@@ -62,10 +65,10 @@ export function resolveSubscriptionFromParams(
 
   let matchSubjectId: string = SUBSCRIPTION_WILDCARD;
   if (match.subjectId != null && match.subjectId !== "") {
-    const resolved = resolveTemplate(String(match.subjectId), {
-      trigger: context.triggerEvent?.data ?? {},
-      state: stateScope ?? {},
-    });
+    const resolved = resolveTemplate(
+      String(match.subjectId),
+      scope ?? { trigger: context.triggerEvent?.data ?? {}, state: {} }
+    );
     if (resolved === undefined || resolved === "") {
       logger.warn("subscription.unresolved", {
         workflowId: context.workflowId,

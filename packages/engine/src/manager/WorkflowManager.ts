@@ -16,6 +16,7 @@ import {
 import WorkflowModel from "../engine/WorkflowModel";
 import type NodeModel from "../engine/NodeModel";
 import { type Logger, defaultLogger } from "../engine/Logger";
+import type { ScopeExtensions } from "../engine/scopeExtensions";
 import type {
   NodeServices,
   NodeServicesContext,
@@ -106,6 +107,32 @@ export interface WorkflowManagerConfig {
   nodeServices?:
     | NodeServicesExtension
     | ((context: NodeServicesContext) => NodeServicesExtension);
+  /**
+   * Host namespaces added to the resolution scope of every node, next to the
+   * engine-owned `event`, `trigger` and `state`. They are usable wherever
+   * dynamic values are: condition facts (`order.sum`) and values, action
+   * params and subscription match templates (`{{order.order_id}}`).
+   *
+   * A function value is a **lazy loader** called only when a node references
+   * the namespace, at most once per event per instance, and may be async
+   * (e.g. an API fetch). Any other value is used as is. Pass a function for
+   * the whole option to build the namespaces per event, like `nodeServices`.
+   *
+   * `event`, `trigger` and `state` cannot be overridden: such keys are
+   * dropped with a `scope.extension.reserved` warning.
+   *
+   * @example
+   * ```typescript
+   * scopeExtensions: ({ domain }) => ({
+   *   shop: { domain },
+   *   order: async ({ event, triggerEvent }) =>
+   *     api.getOrder(event.data.order_id ?? triggerEvent?.data.order_id),
+   * })
+   * ```
+   */
+  scopeExtensions?:
+    | ScopeExtensions
+    | ((context: NodeServicesContext) => ScopeExtensions);
 }
 
 /**
@@ -193,6 +220,10 @@ export class WorkflowManager {
   private nodeServices?:
     | NodeServicesExtension
     | ((context: NodeServicesContext) => NodeServicesExtension);
+  /** Host-provided namespaces of the resolution scope */
+  private scopeExtensions?:
+    | ScopeExtensions
+    | ((context: NodeServicesContext) => ScopeExtensions);
 
   /**
    * Creates a new WorkflowManager instance.
@@ -207,6 +238,28 @@ export class WorkflowManager {
     this.eventExtractor = config.eventExtractor;
     this.logger = config.logger ?? defaultLogger;
     this.nodeServices = config.nodeServices;
+    this.scopeExtensions = config.scopeExtensions;
+  }
+
+  /**
+   * Build one workflow run's model: host services and scope extensions
+   * resolved for this event, engine-owned keys on top.
+   */
+  private createWorkflowModel(
+    workflowDef: Workflow,
+    context: NodeServicesContext,
+    logger: Logger
+  ): WorkflowModel {
+    const scopeExtensions =
+      typeof this.scopeExtensions === "function"
+        ? this.scopeExtensions(context)
+        : this.scopeExtensions;
+    return new WorkflowModel(
+      workflowDef,
+      this.nodeModels,
+      this.buildNodeServices(context, logger),
+      { scopeExtensions }
+    );
   }
 
   /**
@@ -519,13 +572,10 @@ export class WorkflowManager {
     subjectId: string,
     logger: Logger
   ): Promise<void> {
-    const workflow = new WorkflowModel(
+    const workflow = this.createWorkflowModel(
       workflowDef,
-      this.nodeModels,
-      this.buildNodeServices(
-        { event, domain, subjectId, workflowId: workflowDef.id },
-        logger
-      )
+      { event, domain, subjectId, workflowId: workflowDef.id },
+      logger
     );
     workflow.start();
 
@@ -580,13 +630,10 @@ export class WorkflowManager {
     subjectId: string,
     logger: Logger
   ): Promise<void> {
-    const workflow = new WorkflowModel(
+    const workflow = this.createWorkflowModel(
       workflowDef,
-      this.nodeModels,
-      this.buildNodeServices(
-        { event, domain, subjectId, workflowId: workflowDef.id },
-        logger
-      )
+      { event, domain, subjectId, workflowId: workflowDef.id },
+      logger
     );
     workflow.setContext(context);
     workflow.start();
@@ -659,7 +706,7 @@ export class WorkflowManager {
 
     if (!context.isCompleted && context.currentNodeId) {
       const node = workflow.getNode(context.currentNodeId);
-      const request = node ? node.getSubscription(context) : null;
+      const request = node ? await node.getSubscription(context) : null;
       if (request) {
         desired.push({
           eventType: request.eventType,
@@ -868,10 +915,10 @@ export class WorkflowManager {
       return false;
     }
 
-    const workflow = new WorkflowModel(
+    const workflow = this.createWorkflowModel(
       workflowDef,
-      this.nodeModels,
-      this.buildNodeServices({ event, domain, subjectId, workflowId }, logger)
+      { event, domain, subjectId, workflowId },
+      logger
     );
     workflow.setContext(context);
     workflow.start();

@@ -4,14 +4,15 @@ import type {
   ConditionRule,
 } from "@omega-flow/types";
 
-import type { ResolutionScope } from "../engine/resolutionScope";
+import {
+  type ResolutionScope,
+  findScopeReferences,
+  scopeNamespaceOf,
+} from "../engine/resolutionScope";
 import {
   resolvePath as resolveScopePath,
   resolveValue,
 } from "./templateResolver";
-
-/** Fact prefixes that resolve against the resolution scope instead of the facts object. */
-const SCOPE_PREFIXES = ["event.", "trigger.", "state."];
 
 /**
  * Evaluate a Conditions tree against a flat facts object.
@@ -21,9 +22,11 @@ const SCOPE_PREFIXES = ["event.", "trigger.", "state."];
  * to reach nested fields.
  *
  * When a `scope` is given, dynamic values are enabled:
- *   - a fact starting with `event.` / `trigger.` / `state.` resolves against
- *     the scope (array indices like `items[0].id` supported); any other fact
- *     keeps its legacy meaning and resolves against `facts`
+ *   - a fact whose first segment is a scope namespace (`event.`, `trigger.`,
+ *     `state.`, or a host namespace added by scope extensions, e.g.
+ *     `order.`) resolves against the scope (array indices like
+ *     `items[0].id` supported); any other fact keeps its legacy meaning and
+ *     resolves against `facts`
  *   - a rule `value` string containing `{{path}}` placeholders is resolved
  *     against the scope before comparison (an exact placeholder keeps the
  *     resolved value's type)
@@ -60,11 +63,39 @@ function evaluateRule(
   scope?: ResolutionScope
 ): boolean {
   const factValue =
-    scope && SCOPE_PREFIXES.some((prefix) => rule.fact.startsWith(prefix))
+    scope && isScopeFact(rule.fact, scope)
       ? resolveScopePath(scope, rule.fact)
       : resolvePath(facts, rule.fact);
   const ruleValue = scope ? resolveValue(rule.value, scope) : rule.value;
   return applyOperator(rule.operator, factValue, ruleValue);
+}
+
+/** True when the fact's first segment names a namespace of the scope. */
+function isScopeFact(fact: string, scope: ResolutionScope): boolean {
+  if (typeof fact !== "string" || !/[.[]/.test(fact)) return false;
+  return Object.prototype.hasOwnProperty.call(scope, scopeNamespaceOf(fact));
+}
+
+/**
+ * The scope namespaces a Conditions tree references: roots of facts and of
+ * `{{…}}` templates in rule values. Unknown names are harmless — loading
+ * ignores them. Used to load lazy host namespaces before evaluation.
+ */
+export function findConditionScopeReferences(
+  conditions: Conditions | undefined | null
+): string[] {
+  const found = new Set<string>();
+  for (const group of conditions?.groups ?? []) {
+    for (const rule of group.conditions ?? []) {
+      if (typeof rule.fact === "string" && /[.[]/.test(rule.fact)) {
+        found.add(scopeNamespaceOf(rule.fact));
+      }
+      for (const name of findScopeReferences(rule.value)) {
+        found.add(name);
+      }
+    }
+  }
+  return [...found];
 }
 
 function resolvePath(source: unknown, path: string): unknown {

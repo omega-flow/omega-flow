@@ -1,7 +1,10 @@
 import { type Node, type Event, type Conditions } from "@omega-flow/types";
 
 import NodeModel from "./../engine/NodeModel";
-import { evaluateConditions } from "./conditionEvaluator";
+import {
+  evaluateConditions,
+  findConditionScopeReferences,
+} from "./conditionEvaluator";
 
 /**
  * Node that evaluates conditions and routes to different paths based on the result.
@@ -53,12 +56,15 @@ export default class ConditionModel extends NodeModel {
    * Facts prefixed with `event.` / `trigger.` / `state.` resolve against the
    * resolution scope (dynamic values); unprefixed facts keep their legacy
    * meaning and resolve against the current event's data. Rule values may
-   * contain `{{path}}` templates resolved against the same scope.
+   * contain `{{path}}` templates resolved against the same scope. Lazy host
+   * namespaces (scope extensions) referenced by facts or values are loaded
+   * first; unreferenced ones are never loaded.
    */
   async acceptEvent(event: Event): Promise<boolean> {
     const conditions = this.getData().conditions as Conditions | undefined;
     const facts = (event.data ?? {}) as Record<string, unknown>;
-    const conditionResult = evaluateConditions(conditions, facts, this.getScope());
+    const scope = await this.loadScope(findConditionScopeReferences(conditions));
+    const conditionResult = evaluateConditions(conditions, facts, scope);
     this.setState({ conditionResult });
     return true;
   }

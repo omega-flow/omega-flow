@@ -27,8 +27,11 @@ export interface NodeInstanceInfo {
   /** Subject the instance lives under (e.g. `client:123`), same caveat as {@link domain} */
   subjectId?: string;
   /**
-   * The event that started this instance. Available from the moment the start
-   * node fires, and restored with the context on every later run.
+   * The event that started this instance, restored with the context on every
+   * later run. While the start node evaluates an event, that event is the
+   * trigger candidate and is exposed here; if the start node does not fire,
+   * it is cleared again. Always the same event as the resolution scope's
+   * `trigger` namespace.
    */
   triggerEvent?: Event;
 }

@@ -21,9 +21,18 @@ export { type Logger, defaultLogger } from "./engine/Logger";
 // Dynamic value resolution
 export {
   type ResolutionScope,
+  ENGINE_SCOPE_NAMESPACES,
   buildResolutionScope,
   emptyResolutionScope,
+  findScopeReferences,
+  scopeNamespaceOf,
 } from "./engine/resolutionScope";
+export type {
+  ScopeExtensions,
+  ScopeNamespaceLoader,
+  ScopeLoaderContext,
+} from "./engine/scopeExtensions";
+export type { WorkflowModelOptions } from "./engine/WorkflowModel";
 
 // Node helpers
 export {
@@ -32,7 +41,10 @@ export {
   resolveDeep,
   resolvePath,
 } from "./nodes/templateResolver";
-export { evaluateConditions } from "./nodes/conditionEvaluator";
+export {
+  evaluateConditions,
+  findConditionScopeReferences,
+} from "./nodes/conditionEvaluator";
 
 // Export manager components
 export {
