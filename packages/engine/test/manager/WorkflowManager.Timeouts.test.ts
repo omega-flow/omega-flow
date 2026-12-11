@@ -307,4 +307,89 @@ describe("WorkflowManager timeouts", () => {
       expect((await contexts("w"))[0].isCompleted).toBe(true);
     });
   });
+
+  describe("rearmOverdueWaits", () => {
+    const disable = (wf: Workflow) =>
+      store.setWorkflow(domain, { ...wf, options: { ...wf.options, enabled: false } });
+
+    it("re-schedules the timeouts dropped while the workflow was disabled", async () => {
+      const workflow = waitWorkflow("w", "order.create", { type: "Wait", params: { duration: MINUTE } });
+      setup(workflow);
+      const originalNow = Date.now;
+      try {
+        Date.now = jest.fn(() => T0);
+        await manager.processEvent(event("e1", "order.create", T0));
+        await disable(workflow);
+        expect((await manager.processEvent(scheduled[0].event)).delivered).toBe(false);
+
+        // Nothing to do while still disabled.
+        Date.now = jest.fn(() => T0 + 10 * MINUTE);
+        expect(await manager.rearmOverdueWaits(domain, "w")).toEqual([]);
+
+        await store.setWorkflow(domain, workflow);
+        const [ctx] = await contexts("w");
+        const rearmed = await manager.rearmOverdueWaits(domain, "w");
+        expect(rearmed).toEqual([
+          expect.objectContaining({ subjectId, instanceId: ctx.instanceId, currentNodeId: "wait" }),
+        ]);
+        expect(scheduled).toHaveLength(2);
+        expect(scheduled[1].delayMs).toBe(0);
+        expect(scheduled[1].event).toMatchObject({
+          type: "system:timeout",
+          time: T0 + MINUTE,
+          delivery: { workflowId: "w", instanceId: ctx.instanceId, nodeId: "wait" },
+        });
+
+        // Throttled: a second call right away schedules nothing.
+        expect(await manager.rearmOverdueWaits(domain, "w")).toEqual([]);
+
+        await manager.processEvent(scheduled[1].event);
+        expect((await contexts("w"))[0].isCompleted).toBe(true);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("leaves waits whose deadline is still ahead, and non-waiting nodes", async () => {
+      setup(
+        waitWorkflow("w", "order.create", { type: "Wait", params: { duration: MINUTE } }),
+        waitWorkflow("t", "order.create", { type: "Trigger", params: { event: "order.paid" } })
+      );
+      const originalNow = Date.now;
+      try {
+        Date.now = jest.fn(() => T0);
+        await manager.processEvent(event("e1", "order.create", T0));
+        Date.now = jest.fn(() => T0 + 1000);
+        expect(await manager.rearmOverdueWaits(domain, "w")).toEqual([]);
+        Date.now = jest.fn(() => T0 + 10 * MINUTE);
+        expect(await manager.rearmOverdueWaits(domain, "t")).toEqual([]);
+        expect(await manager.rearmOverdueWaits(domain, "missing")).toEqual([]);
+        expect(scheduled).toHaveLength(1);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("re-arms TriggerOrTimeout, which then takes the timeout branch", async () => {
+      setup(
+        waitWorkflow("w", "order.create", {
+          type: "TriggerOrTimeout",
+          params: { event: "order.paid", duration: MINUTE },
+        })
+      );
+      const originalNow = Date.now;
+      try {
+        Date.now = jest.fn(() => T0);
+        await manager.processEvent(event("e1", "order.create", T0));
+        Date.now = jest.fn(() => T0 + 5 * MINUTE);
+        expect(await manager.rearmOverdueWaits(domain, "w")).toHaveLength(1);
+        await manager.processEvent(scheduled[1].event);
+        const [ctx] = await contexts("w");
+        expect(ctx.currentNodeId).toBe("end");
+        expect(ctx.nodeState.wait.resolvedBy).toBe("timeout");
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+  });
 });

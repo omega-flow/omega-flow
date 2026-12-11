@@ -420,6 +420,22 @@ class NodeModel {
   }
 
   /**
+   * Re-schedules the node's own pending timers if they are overdue — called
+   * by `WorkflowManager.rearmOverdueWaits` on the node an instance is parked
+   * on (e.g. after a disabled workflow is re-enabled, when timeouts that
+   * fired meanwhile were dropped). Changes to the node state are persisted.
+   *
+   * The default does nothing. `WaitModel` (and so `TriggerOrTimeout`)
+   * re-schedules its timeout when the deadline has passed.
+   *
+   * @param _event - Synthetic event carrying the current time and routing
+   * @returns True if something was re-scheduled
+   */
+  async rearmTimers(_event: Event): Promise<boolean> {
+    return false;
+  }
+
+  /**
    * Determines the next node to execute after processing an event.
    *
    * This method must be overridden by subclasses. It is called after

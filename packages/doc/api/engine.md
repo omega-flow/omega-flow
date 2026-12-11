@@ -127,6 +127,19 @@ endInstance(
 Ends one active instance the same way. Returns `false` if it does not exist,
 is already completed, or (with `expectedNodeId`) is parked elsewhere.
 
+#### rearmOverdueWaits
+
+```typescript
+rearmOverdueWaits(domain: string, workflowId: string): Promise<InstanceRef[]>
+```
+
+Call after re-enabling a disabled workflow. For every active instance, the node
+it is parked on re-schedules its overdue timers (`NodeModel.rearmTimers`): a
+`Wait` / `TriggerOrTimeout` past its deadline gets its timeout again with
+delay 0. Returns the instances that were re-armed. Does nothing for a
+disabled or missing workflow; instances on a deleted node are skipped. Needs
+`findContexts` (or `getAllContexts`) on the memory, like `listInstancesOnNode`.
+
 #### getScheduler
 
 ```typescript
@@ -519,6 +532,19 @@ nextNode(event: Event): Promise<NodeModel | null>
 Determines the next node to execute. Must be overridden by subclasses.
 
 **Returns:** The next NodeModel, or `null` to end the workflow.
+
+#### rearmTimers
+
+```typescript
+async rearmTimers(event: Event): Promise<boolean>
+```
+
+Called by `WorkflowManager.rearmOverdueWaits` on the node an instance is
+parked on, with a synthetic event carrying the current time. Re-schedule the
+node's own overdue timers and return `true`; node state changes are
+persisted. The default returns `false`; `WaitModel` / `TriggerOrTimeout`
+re-schedule their timeout when the deadline has passed (throttled to once a
+minute).
 
 #### getSubscription
 

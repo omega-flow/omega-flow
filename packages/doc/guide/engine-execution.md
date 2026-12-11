@@ -225,6 +225,15 @@ the following nodes. Without a configured scheduler (a `WorkflowModel` driven
 directly, e.g. in unit tests) there is no timeout to wait for, and the first
 event past the deadline still resolves the wait.
 
+**Re-enabling a disabled workflow.** While a workflow is disabled
+(`options.enabled === false`) its instances are frozen and timeouts that fire
+meanwhile are dropped (`delivery.dropped`, `reason: "workflow_disabled"`).
+After enabling it again, call `manager.rearmOverdueWaits(domain, workflowId)`:
+every active instance parked on a wait whose deadline has passed gets its
+timeout re-scheduled with delay 0 and resumes right away; waits still within
+their deadline keep their original timeout. Without the call, such an
+instance only resumes on the next event of its subject (re-arm above).
+
 **Upgrading with timeouts already scheduled.** Timeouts scheduled by an
 older version carry no `delivery`. They still route the old way — to every
 active instance of the subject — and a pending wait past its deadline still
@@ -539,6 +548,7 @@ filter and aggregate on it:
 | `instance.skipped` | debug | The workflow is disabled, or frequency blocked a new instance |
 | `instance.orphaned` | warn | An instance was offered an event while parked on a deleted node; it is ended |
 | `instance.ended` | info | An instance was ended where it stood (`meta.reason`: `orphaned` or the host's reason) |
+| `instance.rearm_failed` | warn | `rearmOverdueWaits` could not re-schedule one instance's timers |
 | `instance.end_failed` | warn | `endInstancesOnNode` / `endInstance` could not save an ended context |
 | `instance.error` | error | A node threw while starting, resuming or on delivery |
 | `workflow.error` | error | One workflow failed; the manager continued with the others |

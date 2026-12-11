@@ -1144,12 +1144,16 @@ export class WorkflowManager {
    * Find active contexts of a workflow parked on a node, through the
    * memory's optional `findContexts` (or a `getAllContexts` fallback).
    */
-  private async findActiveContextsOnNode(
+  private async findActiveContexts(
     domain: string,
     workflowId: string,
-    nodeId: string
+    nodeId?: string
   ): Promise<SubjectContext[]> {
-    const query = { workflowId, currentNodeId: nodeId, isCompleted: false };
+    const query = {
+      workflowId,
+      isCompleted: false,
+      ...(nodeId !== undefined ? { currentNodeId: nodeId } : {}),
+    };
     if (this.workflowMemory.findContexts) {
       return this.workflowMemory.findContexts(domain, query);
     }
@@ -1183,11 +1187,7 @@ export class WorkflowManager {
     workflowId: string,
     nodeId: string
   ): Promise<InstanceRef[]> {
-    const contexts = await this.findActiveContextsOnNode(
-      domain,
-      workflowId,
-      nodeId
-    );
+    const contexts = await this.findActiveContexts(domain, workflowId, nodeId);
     return contexts.map((ctx) => ({
       domain,
       workflowId,
@@ -1299,6 +1299,88 @@ export class WorkflowManager {
       });
       return false;
     }
+  }
+
+  /**
+   * Re-schedule the overdue timers of a workflow's parked instances — call it
+   * when a disabled workflow is enabled again.
+   *
+   * While a workflow is disabled its instances are frozen: timeouts that fire
+   * in the meantime are dropped (`delivery.dropped`, `workflow_disabled`).
+   * This walks the workflow's active instances and lets the node each one is
+   * parked on re-schedule what is overdue (`NodeModel.rearmTimers`): a
+   * `Wait` / `TriggerOrTimeout` past its deadline gets its timeout again with
+   * delay 0, so it resumes right away through the normal timeout path. Waits
+   * whose deadline is still ahead keep their original timeout. Instances
+   * parked on a deleted node are skipped (they end as orphaned on their next
+   * event).
+   *
+   * Does nothing for a disabled workflow (the timeouts would be dropped
+   * again) or one that does not exist. A failure on one instance is logged
+   * as `instance.rearm_failed` and does not stop the rest. Requires a
+   * WorkflowMemory with `findContexts` (or `getAllContexts`).
+   *
+   * @param domain - The domain identifier
+   * @param workflowId - The workflow definition id
+   * @returns The instances whose timers were re-scheduled
+   */
+  async rearmOverdueWaits(
+    domain: string,
+    workflowId: string
+  ): Promise<InstanceRef[]> {
+    const workflowDef = await this.workflowStore.getWorkflow(domain, workflowId);
+    if (!workflowDef || workflowDef.options.enabled === false) {
+      return [];
+    }
+
+    const rearmed: InstanceRef[] = [];
+    const contexts = await this.findActiveContexts(domain, workflowId);
+    for (const found of contexts) {
+      const { subjectId, ...context } = found;
+      if (this.isOrphaned(workflowDef, context) || !context.currentNodeId) {
+        continue;
+      }
+      const event: Event = {
+        id: `rearm_${context.instanceId}_${Date.now()}`,
+        type: "system:rearm",
+        time: Date.now(),
+        domain,
+        subjectId,
+        data: context.triggerEvent?.data,
+      };
+      const logger = this.resolveLogger(event);
+      try {
+        const workflow = this.createWorkflowModel(
+          workflowDef,
+          { event, domain, subjectId, workflowId },
+          logger
+        );
+        workflow.setContext(context);
+        const node = workflow.getNode(context.currentNodeId);
+        if (!node || !(await node.rearmTimers(event))) {
+          continue;
+        }
+        await this.persistInstance(workflow, domain, workflowId, subjectId, logger);
+        rearmed.push({
+          domain,
+          workflowId,
+          subjectId,
+          instanceId: context.instanceId,
+          currentNodeId: context.currentNodeId,
+          startedAt: context.startedAt,
+        });
+      } catch (error) {
+        logger.warn("instance.rearm_failed", {
+          domain,
+          subjectId,
+          workflowId,
+          instanceId: context.instanceId,
+          nodeId: context.currentNodeId,
+          error: errorMeta(error),
+        });
+      }
+    }
+    return rearmed;
   }
 
   /**

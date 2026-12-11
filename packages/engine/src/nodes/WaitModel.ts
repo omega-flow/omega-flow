@@ -183,13 +183,13 @@ export default class WaitModel extends NodeModel {
    * (delay 0), throttled to once a minute by event time.
    * @param event - The (non-timeout) event that found the wait overdue
    */
-  protected async rearmOverdueTimeout(event: Event) {
+  protected async rearmOverdueTimeout(event: Event): Promise<boolean> {
     const state = this.getState() ?? {};
     if (
       state.timeoutRearmedAt !== undefined &&
       event.time - state.timeoutRearmedAt < REARM_THROTTLE_MS
     ) {
-      return;
+      return false;
     }
     const deadline = state.waitStartsAt + (this.getData().params.duration || 0);
     this.updateState({ timeoutRearmedAt: event.time });
@@ -202,6 +202,26 @@ export default class WaitModel extends NodeModel {
       deadline,
     });
     await this.scheduleTimeout(event, deadline, 0, `_rearm_${event.time}`);
+    return true;
+  }
+
+  /**
+   * Re-schedules the timeout of a pending wait whose deadline has passed
+   * (see {@link NodeModel.rearmTimers}); same throttle as
+   * {@link rearmOverdueTimeout}. A wait that is not pending, or not overdue,
+   * is left alone.
+   * @param event - Synthetic event carrying the current time and routing
+   * @returns True if the timeout was re-scheduled
+   */
+  async rearmTimers(event: Event): Promise<boolean> {
+    if (
+      !this.services.scheduler ||
+      !this.isWaiting() ||
+      !this.isWaitComplete(event.time)
+    ) {
+      return false;
+    }
+    return this.rearmOverdueTimeout(event);
   }
 
   /**

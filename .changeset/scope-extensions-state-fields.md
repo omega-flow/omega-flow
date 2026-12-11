@@ -39,6 +39,11 @@ Dynamic values: host scope extensions, a shared state-fields contract,
 - Backward compatible with timeouts already scheduled by older versions: an
   unaddressed `system:timeout` is still broadcast to the subject's active
   instances and still resolves a pending wait past its deadline.
+- `WorkflowManager.rearmOverdueWaits(domain, workflowId)`: call after
+  re-enabling a disabled workflow; instances parked on a wait whose deadline
+  passed while their timeout was dropped get it re-scheduled (delay 0). New
+  node hook `NodeModel.rearmTimers(event)` (default no-op; implemented by
+  `WaitModel`).
 - types: `TIMEOUT_EVENT_TYPE`. engine: `WaitModel.isOwnTimeout()`, protected
   `resolvesWait()` / `scheduleTimeout()` / `rearmOverdueTimeout()`.
 
