@@ -7,8 +7,12 @@ import { renderToStaticMarkup } from "react-dom/server";
  * that echoes the props BaseNodeView sets, so the handle styling and labelling
  * can be asserted without mounting a canvas.
  */
+// Source connections of the rendered node, as useNodeConnections reports them.
+let mockConnections: { sourceHandle: string | null }[] = [];
+
 jest.mock("@xyflow/react", () => ({
   Position: { Top: "top", Bottom: "bottom" },
+  useNodeConnections: () => mockConnections,
   Handle: ({
     id,
     type,
@@ -43,6 +47,10 @@ function render(element: React.ReactElement): string {
   return renderToStaticMarkup(element);
 }
 
+beforeEach(() => {
+  mockConnections = [];
+});
+
 describe("BaseNodeView handles", () => {
   it("spreads handles evenly across the side they sit on", () => {
     const html = render(
@@ -61,9 +69,58 @@ describe("BaseNodeView handles", () => {
 
     expect(html).toContain("left:33.33333333333333%");
     expect(html).toContain("left:66.66666666666666%");
-    // The branch names belong on the edges, not on the node itself.
-    expect(html).not.toContain(">Alpha<");
-    expect(html).not.toContain(">Beta<");
+  });
+
+  it("names unconnected branches below their dots", () => {
+    const html = render(
+      <BaseNodeView
+        id="n1"
+        data={{}}
+        label="Node"
+        color="#111"
+        sourceHandles={[
+          { id: "a", label: "Alpha", color: "#0f0" },
+          { id: "b", label: "Beta" },
+        ]}
+      />
+    );
+
+    expect(html).toContain('data-pending-branch-label="a"');
+    expect(html).toContain(">Alpha</span>");
+    expect(html).toContain(">Beta</span>");
+    expect(html).toMatch(/data-pending-branch-label="a"[^>]*color:#0f0/);
+  });
+
+  it("moves a connected branch's name onto its edge", () => {
+    mockConnections = [{ sourceHandle: "a" }];
+    const html = render(
+      <BaseNodeView
+        id="n1"
+        data={{}}
+        label="Node"
+        color="#111"
+        sourceHandles={[
+          { id: "a", label: "Alpha" },
+          { id: "b", label: "Beta" },
+        ]}
+      />
+    );
+
+    expect(html).not.toContain(">Alpha</span>");
+    expect(html).toContain(">Beta</span>");
+  });
+
+  it("does not name the output of a single-output node", () => {
+    const html = render(
+      <BaseNodeView
+        id="n1"
+        data={{}}
+        label="Node"
+        sourceHandles={[{ id: "output", label: "Output" }]}
+      />
+    );
+
+    expect(html).not.toContain("data-pending-branch-label");
   });
 
   it("exposes the label to assistive tech and as a hover tooltip", () => {
@@ -116,6 +173,8 @@ describe("multi-output node views", () => {
     expect(html).toContain('data-handle-title="True"');
     expect(html).toContain('data-handle-id="false"');
     expect(html).toContain('data-handle-title="False"');
+    expect(html).toContain(">True</span>");
+    expect(html).toContain(">False</span>");
     expect(html).toContain("--of-handle-positive-color");
     expect(html).toContain("--of-handle-negative-color");
   });

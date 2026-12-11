@@ -1,5 +1,10 @@
 import React from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import {
+  Handle,
+  Position,
+  useNodeConnections,
+  type NodeProps,
+} from "@xyflow/react";
 import type { HandleDefinition } from "../types";
 
 export interface BaseNodeViewProps {
@@ -47,6 +52,57 @@ const handleStyle: React.CSSProperties = {
 /** Handles are spread evenly across the edge they sit on. */
 function handleOffset(index: number, total: number): string {
   return `${((index + 1) / (total + 1)) * 100}%`;
+}
+
+const pendingLabelStyle: React.CSSProperties = {
+  position: "absolute",
+  top: "calc(100% + var(--of-handle-size, 10px) / 2 + 3px)",
+  transform: "translateX(-50%)",
+  padding: "0 4px",
+  borderRadius: "4px",
+  backgroundColor: "var(--of-edge-label-bg, #fff)",
+  fontSize: "var(--of-edge-label-size, 11px)",
+  fontWeight: "var(--of-font-weight-medium, 500)" as React.CSSProperties["fontWeight"],
+  lineHeight: 1.4,
+  whiteSpace: "nowrap",
+  pointerEvents: "none",
+};
+
+/**
+ * Names the outputs of a branching node that are not connected yet, below
+ * their dots, so the user can tell "True" from "False" before dragging a
+ * connection. Once a branch is connected its name moves onto the edge
+ * (see useEdges), so a finished fork shows each name exactly once.
+ */
+function PendingBranchLabels({
+  handles,
+  color,
+}: {
+  handles: HandleDefinition[];
+  color: string;
+}) {
+  const connections = useNodeConnections({ handleType: "source" });
+  const connected = new Set(connections.map((c) => c.sourceHandle ?? null));
+  return (
+    <>
+      {handles.map((handle, index) =>
+        handle.label && !connected.has(handle.id) ? (
+          <span
+            key={handle.id}
+            data-pending-branch-label={handle.id}
+            aria-hidden="true"
+            style={{
+              ...pendingLabelStyle,
+              left: handleOffset(index, handles.length),
+              color: handle.color ?? color,
+            }}
+          >
+            {handle.label}
+          </span>
+        ) : null
+      )}
+    </>
+  );
 }
 
 /**
@@ -104,8 +160,9 @@ export function BaseNodeView({
       {/* Content */}
       {children && <div style={contentStyle}>{children}</div>}
 
-      {/* Source handles (outputs). Branch names are painted on the edges that
-          leave them, see useEdges; here they are hover/screen-reader only. */}
+      {/* Source handles (outputs). A branching node names its unconnected
+          outputs below the dots; connected ones are named on their edge
+          (useEdges). The name is always the hover / screen-reader label. */}
       {sourceHandles.map((handle, index) => (
         <Handle
           key={handle.id}
@@ -121,6 +178,9 @@ export function BaseNodeView({
           }}
         />
       ))}
+      {sourceHandles.length > 1 && (
+        <PendingBranchLabels handles={sourceHandles} color={color} />
+      )}
     </div>
   );
 }

@@ -365,6 +365,13 @@ type that omits `sourceHandles` still renders fine, its edges just stay
 unnamed. Nodes with a single output are never labelled: an "Output" caption on
 every connection would only add noise.
 
+Before a branch is connected, `BaseNodeView` shows its label just below the
+dot, so the user can tell the outputs apart before dragging a connection from
+one. Once the branch is connected the name moves onto the edge, so a finished
+fork shows each name exactly once. This part comes from the **view**
+(`BaseNodeView` with more than one source handle), so custom nodes get it for
+free.
+
 Always give multi-output handles a label. `color` merely reinforces it, so a
 canvas stays readable for users who cannot distinguish the colors. Labels are
 also exposed as a hover tooltip and to screen readers, on single-handle nodes

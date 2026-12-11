@@ -228,7 +228,8 @@ This is useful for:
 
 ### Edge Labels
 
-Branch names painted on the connections leaving a multi-output node.
+Branch names painted on the connections leaving a multi-output node, and
+below the not-yet-connected outputs of such a node.
 
 ```css
 --of-edge-label-size: 11px;

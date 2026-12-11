@@ -102,3 +102,17 @@ Dynamic values: host scope extensions, a shared state-fields contract,
   format instead of "No rules".
 - Opening a workflow no longer marks it as having unsaved changes (ReactFlow's
   initial node measurements were counted as edits).
+- **Branch labels** (#60): the outputs of multi-output nodes are named on the
+  canvas. Edges leaving a branching handle (Condition `True` / `False`,
+  Trigger or Timeout `Trigger` / `Timeout`) carry the branch name as an edge
+  label (display only, never saved); outputs not connected yet show the name
+  below their dot. Branch dots and names are tinted with the new theme
+  variables `--of-handle-positive-color` / `--of-handle-negative-color`
+  (`--of-handle-size`, `--of-edge-label-size|color|bg` too); handle names are
+  also the hover tooltip and `aria-label`.
+- `HandleDefinition` gains `color` and `labelKey` (translation key);
+  `NodeTypeDefinition` gains `sourceHandles` / `targetHandles`, which
+  `useEdges` reads to label edges. New exports: `defaultSourceHandles`,
+  `defaultTargetHandles`, `conditionSourceHandles`,
+  `triggerOrTimeoutSourceHandles`, `resolveHandleLabel(s)`,
+  `resolveTranslation`.
