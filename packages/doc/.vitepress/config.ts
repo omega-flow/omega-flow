@@ -35,6 +35,8 @@ export default defineConfig({
             { text: 'Dynamic Values', link: '/guide/dynamic-values' },
             { text: 'Scope Extensions', link: '/guide/scope-extensions' },
             { text: 'Event Subscriptions', link: '/guide/event-subscriptions' },
+            { text: 'Lifecycle Hooks', link: '/guide/lifecycle-hooks' },
+            { text: 'Instance Queries', link: '/guide/instance-queries' },
             { text: 'Custom Nodes (Engine)', link: '/guide/engine-custom-nodes' }
           ]
         },

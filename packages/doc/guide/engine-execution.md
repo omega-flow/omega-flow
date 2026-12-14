@@ -126,6 +126,12 @@ interface WorkflowManagerConfig {
   scopeExtensions?:
     | ScopeExtensions
     | ((context: NodeServicesContext) => ScopeExtensions);
+
+  // Instance lifecycle hooks (0.5.0): refuse a start, count starts,
+  // collect step / end statistics -> see Lifecycle Hooks.
+  lifecycleHooks?:
+    | LifecycleHooks
+    | ((context: NodeServicesContext) => LifecycleHooks);
 }
 ```
 
@@ -332,18 +338,26 @@ interface WorkflowMemory {
   // Optional: used by listInstancesOnNode / endInstancesOnNode
   // (the manager falls back to getAllContexts when a memory lacks it)
   findContexts?(domain: string, query: ContextQuery): Promise<Array<Context & { subjectId: string }>>;
+  // Optional (0.5.0): one page + cursor, used by WorkflowManager.findInstances
+  findContextsPage?(domain: string, query: ContextQuery): Promise<ContextPage>;
 }
 
 interface ContextQuery {
   workflowId?: string;
+  subjectId?: string;                            // 0.5.0
   currentNodeId?: string;
   isCompleted?: boolean;
+  startedAt?: { from?: number; to?: number };    // 0.5.0, from incl., to excl.
+  order?: "asc" | "desc";                        // 0.5.0, by startedAt
+  limit?: number;                                // 0.5.0
+  cursor?: string;                               // 0.5.0, opaque
 }
 ```
 
 `findContexts` is not on the event path, so a backend may implement it with a
-secondary index or a filtered scan; `matchesContextQuery(context, query)` is
-exported for in-process filtering.
+secondary index or a filtered scan; `matchesContextQuery(context, query)` and
+`pageContexts(contexts, query)` are exported for in-process filtering and
+paging. See [Instance Queries](/guide/instance-queries).
 
 ### WorkflowScheduler
 
