@@ -35,6 +35,19 @@ export interface WorkflowModelOptions {
    * `WorkflowManagerConfig.scopeExtensions`.
    */
   scopeExtensions?: ScopeExtensions;
+  /**
+   * Gate called once, when the start node of a new instance has accepted an
+   * event and before the instance moves on (nothing past the start node has
+   * run yet). Return a refusal reason to refuse the start, or nothing to let
+   * it go on. On a refusal the model stays on the start node, does not
+   * start, and exposes the reason as {@link WorkflowModel.startRefusal}.
+   *
+   * The WorkflowManager fills this from
+   * `WorkflowManagerConfig.lifecycleHooks.beforeStartInstance`.
+   */
+  startGate?: (
+    event: Event
+  ) => string | null | undefined | Promise<string | null | undefined>;
 }
 
 /**
@@ -136,6 +149,15 @@ class WorkflowModel {
    */
   #triggerCandidate?: Event;
 
+  /** See {@link WorkflowModelOptions.startGate} */
+  #startGate?: WorkflowModelOptions["startGate"];
+
+  /**
+   * Set when {@link WorkflowModelOptions.startGate} refused the start: the
+   * gate's reason. The instance did not start and should not be persisted.
+   */
+  startRefusal?: string;
+
   /**
    * Creates a new WorkflowModel instance from a workflow definition.
    * @param workflow - The workflow definition to execute
@@ -160,6 +182,7 @@ class WorkflowModel {
     }
 
     this.workflow = workflow;
+    this.#startGate = options?.startGate;
 
     // Own the instance descriptor: the host may pass domain/subjectId (the
     // manager does), the ids below are always ours.
@@ -433,6 +456,17 @@ class WorkflowModel {
 
     // Workflow just started (start node returned different node)
     if (currentNode.equals(this.getStartNode())) {
+      // A new instance (no trigger captured yet) may be refused by the
+      // host's gate before anything past the start node runs.
+      if (!this.triggerEvent && this.#startGate) {
+        const refusal = await this.#startGate(event);
+        if (refusal != null) {
+          this.startRefusal = refusal;
+          this.#clearTriggerCandidate();
+          this.status = WorkflowStatus.Waiting;
+          return;
+        }
+      }
       this.#startWorkflow(event);
     }
 

@@ -96,6 +96,12 @@ The contexts table requires one **Global Secondary Index**:
 
 This GSI enables listing all contexts for a domain (`getAllContexts`, `findContexts`) and for a specific subject (`getAllContextsForSubject`).
 
+A second, **optional** GSI makes [instance queries](/guide/instance-queries) of one workflow cheap and paginated (since 0.5.0, see [Workflow index](#workflow-index-domainworkflow)):
+
+| Index name | Partition key | Sort key | Projection |
+|------------|--------------|----------|------------|
+| `domainWorkflow-startedAt-index` (any name, passed as `workflowIndexName`) | `domainWorkflow` (S) | `startedAt` (N) | ALL |
+
 ### Subscriptions Table (optional)
 
 Stores cross-subject [event subscriptions](/guide/event-subscriptions). Only needed when you enable the feature by passing a `subscriptionStore` to the `WorkflowManager`.
@@ -155,6 +161,7 @@ interface DynamoDBWorkflowMemoryConfig {
   client: DynamoDBClient;
   tableName: string;
   gsiName?: string;  // default: "domain-subjectId-index"
+  workflowIndexName?: string; // optional domainWorkflow/startedAt GSI (0.5.0)
 }
 ```
 
@@ -163,6 +170,7 @@ interface DynamoDBWorkflowMemoryConfig {
 | `client` | Yes | DynamoDB SDK client |
 | `tableName` | Yes | Name of the contexts table |
 | `gsiName` | No | Name of the `domain`/`subjectId` GSI (default: `"domain-subjectId-index"`) |
+| `workflowIndexName` | No | Name of the optional `domainWorkflow`/`startedAt` GSI. Set it only once the index exists and is backfilled; without it, workflow queries fall back to reading the domain partition |
 
 ### Table Schema
 
@@ -174,7 +182,8 @@ interface DynamoDBWorkflowMemoryConfig {
 | `subjectId` | GSI sort key (S) | Subject identifier (denormalised from contextKey for GSI queries) |
 | `data` | — | Full `Context` JSON |
 | `isCompleted` | — | Mirrored from Context for filtering |
-| `startedAt` | — | Mirrored from Context for sorting |
+| `startedAt` | Workflow GSI sort key (N) | Mirrored from Context for sorting |
+| `domainWorkflow` | Workflow GSI partition key (S) | `{domain}#{workflowId}`, written on every save since 0.5.0 |
 | `updatedAt` | — | Epoch ms, updated on every save |
 | `version` | — | Optimistic-lock counter; the save is a conditional write on it (also mirrored into `data.version`) |
 
@@ -193,7 +202,99 @@ The store implements the full `WorkflowMemory` interface (`getContexts`, `saveCo
 | `getContext(domain, workflowId, subjectId, instanceId)` | Fetch a single context by instance ID. |
 | `getAllContextsForSubject(domain, subjectId)` | List all contexts for a subject across all workflows. Uses the GSI. |
 | `getAllContexts(domain)` | List all contexts in a domain across all subjects. Returns contexts annotated with `subjectId`. Uses the GSI. |
-| `findContexts(domain, query)` | `WorkflowMemory.findContexts`: contexts of a domain filtered by `workflowId`, `currentNodeId` and `isCompleted`, annotated with `subjectId`. Queries the GSI for the domain with a filter expression — it reads the whole domain partition of the index, so use it for admin actions (`WorkflowManager.listInstancesOnNode`), not on the event path. No table change needed. |
+| `findContexts(domain, query)` | `WorkflowMemory.findContexts`: contexts of a domain matching a [`ContextQuery`](/guide/instance-queries#contextquery), annotated with `subjectId` (one page when `limit` is given). See [Instance queries](#instance-queries). |
+| `findContextsPage(domain, query)` | The same as one page plus `nextCursor`. Used by `WorkflowManager.findInstances`. |
+
+### Instance queries
+
+How `findContexts` / `findContextsPage` read, by query:
+
+| Query has | Reads | Cost |
+|-----------|-------|------|
+| `workflowId` + `subjectId` | Base table partition `{domain}#{workflowId}#{subjectId}` | One small partition |
+| `workflowId`, with `workflowIndexName` set | Workflow GSI: key condition on `domainWorkflow` and the `startedAt` range, filter for `isCompleted` / `currentNodeId`, `ScanIndexForward` from `order`; stops reading once the page is full and continues from the cursor (`ExclusiveStartKey`) | Proportional to the page (plus items skipped by filters) |
+| `subjectId` | `domain-subjectId-index`, key condition on the subject | One subject's contexts |
+| anything else (incl. `workflowId` without the workflow GSI) | The whole domain partition of `domain-subjectId-index`, narrowed by a filter expression (`contextKey` prefix, `isCompleted`, `data.currentNodeId`, `startedAt`) | The whole domain: fine for admin actions, not for a paginated list of a large tenant |
+
+Except for the workflow GSI, matches are sorted and paged in process. Cursors
+are opaque and tied to the mode that issued them.
+
+### Workflow index (`domainWorkflow`)
+
+*Since 0.5.0.* Every save writes `domainWorkflow = "{domain}#{workflowId}"`
+next to the existing `startedAt` (Number). A GSI on these two attributes lists
+one workflow's instances in start order without reading the rest of the
+domain. It is optional: until `workflowIndexName` is configured, nothing reads
+it.
+
+**Definition**
+
+```yaml
+# CloudFormation, in the contexts table
+AttributeDefinitions:
+  - { AttributeName: domainWorkflow, AttributeType: S }
+  - { AttributeName: startedAt, AttributeType: N }
+GlobalSecondaryIndexes:
+  - IndexName: domainWorkflow-startedAt-index
+    KeySchema:
+      - { AttributeName: domainWorkflow, KeyType: HASH }
+      - { AttributeName: startedAt, KeyType: RANGE }
+    Projection: { ProjectionType: ALL }
+```
+
+**Adding it to an existing table**
+
+1. Deploy a library version that writes `domainWorkflow` (0.5.0+). New and
+   re-saved contexts get the attribute from then on.
+2. Add the GSI. With CloudFormation, add the two attribute definitions and the
+   index above to the table and deploy (CloudFormation adds one GSI per
+   stack update). With the CLI:
+
+   ```bash
+   aws dynamodb update-table --table-name <contexts-table> \
+     --attribute-definitions AttributeName=domainWorkflow,AttributeType=S AttributeName=startedAt,AttributeType=N \
+     --global-secondary-index-updates '[{"Create":{"IndexName":"domainWorkflow-startedAt-index","KeySchema":[{"AttributeName":"domainWorkflow","KeyType":"HASH"},{"AttributeName":"startedAt","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]'
+   ```
+
+   The table stays available while DynamoDB builds the index (`IndexStatus`
+   `CREATING` → `ACTIVE`); on-demand tables need no capacity settings.
+3. Backfill items written before step 1: the index is sparse, so they are
+   invisible to it until they carry `domainWorkflow`. Scan the table for items
+   without the attribute and set it from the item's own key
+   (`contextKey` = `{domain}#{workflowId}#{subjectId}`):
+
+   ```typescript
+   // one-off, after step 1 is deployed
+   let ExclusiveStartKey;
+   do {
+     const page = await doc.send(new ScanCommand({
+       TableName, ExclusiveStartKey,
+       FilterExpression: "attribute_not_exists(domainWorkflow)",
+       ProjectionExpression: "contextKey, instanceId",
+     }));
+     for (const { contextKey, instanceId } of page.Items ?? []) {
+       const [domain, workflowId] = contextKey.split("#");
+       await doc.send(new UpdateCommand({
+         TableName, Key: { contextKey, instanceId },
+         UpdateExpression: "SET domainWorkflow = :dw",
+         ConditionExpression: "attribute_exists(contextKey)",
+         ExpressionAttributeValues: { ":dw": `${domain}#${workflowId}` },
+       }));
+     }
+     ExclusiveStartKey = page.LastEvaluatedKey;
+   } while (ExclusiveStartKey);
+   ```
+
+   The update leaves `version` alone, so it does not conflict with the
+   engine's optimistic lock.
+4. Once the index is `ACTIVE` and the backfill is done, set
+   `workflowIndexName: "domainWorkflow-startedAt-index"` on the
+   `DynamoDBWorkflowMemory`. Grant `dynamodb:Query` on
+   `<table-arn>/index/domainWorkflow-startedAt-index` if your IAM policy lists
+   indexes one by one.
+
+Without steps 2–4 everything keeps working: workflow queries read the domain
+partition of `domain-subjectId-index` instead.
 
 ## DynamoDBSubscriptionStore
 

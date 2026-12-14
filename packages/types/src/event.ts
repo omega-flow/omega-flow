@@ -36,6 +36,17 @@ export interface Event {
 export const TIMEOUT_EVENT_TYPE = "system:timeout";
 
 /**
+ * Type of a host-authored, instance-addressed event that re-drives one
+ * instance parked on a node, e.g. an action that declined an event earlier
+ * (a send that hit a limit) and should run now. Built with the engine's
+ * `createResumeEvent`; like a timeout it carries `delivery` addressing, so
+ * `processEvent` resumes only that instance, and only while it is still
+ * parked on the addressed node. The engine gives the type no meaning of its
+ * own: the parked node decides whether to accept it.
+ */
+export const RESUME_EVENT_TYPE = "system:resume";
+
+/**
  * Delivery metadata carried in `event.delivery` on events relayed to a
  * subscriber via an event subscription (cross-subject resume).
  *

@@ -2,10 +2,11 @@ import { readdir, readFile, writeFile, mkdir, unlink, rm } from "fs/promises";
 import { join } from "path";
 import type { Context } from "@omega-flow/types";
 import {
+  type ContextPage,
   type ContextQuery,
   type SubjectContext,
   type WorkflowMemory,
-  matchesContextQuery,
+  pageContexts,
 } from "@omega-flow/engine";
 
 /**
@@ -122,8 +123,18 @@ export class FileWorkflowMemory implements WorkflowMemory {
   }
 
   async findContexts(domain: string, query: ContextQuery): Promise<SubjectContext[]> {
-    const all = await this.getAllContexts(domain);
-    return all.filter((ctx) => matchesContextQuery(ctx, query));
+    return (await this.findContextsPage(domain, query)).items;
+  }
+
+  async findContextsPage(domain: string, query: ContextQuery): Promise<ContextPage> {
+    const candidates =
+      query.subjectId !== undefined
+        ? (await this.getAllContextsForSubject(domain, query.subjectId)).map((ctx) => ({
+            ...ctx,
+            subjectId: query.subjectId!,
+          }))
+        : await this.getAllContexts(domain);
+    return pageContexts(candidates, query);
   }
 
   async deleteContext(domain: string, workflowId: string, subjectId: string, instanceId: string): Promise<void> {

@@ -25,6 +25,7 @@ new WorkflowManager(config: WorkflowManagerConfig)
 | `logger` | `Logger \| ((event: Event) => Logger)` *(optional)* | Where the engine writes lifecycle output. A function is resolved once per event, so a shared manager can log through a per-tenant child logger. Defaults to [`defaultLogger`](#logger) |
 | `nodeServices` | `NodeServicesExtension \| ((context: NodeServicesContext) => NodeServicesExtension)` *(optional)* | Extra services merged into every node's `this.services`. A function is called each time the manager builds a workflow run for the event (once per active instance resumed, once for the start attempt, and for each targeted delivery or re-arm). Engine-owned keys always win |
 | `scopeExtensions` | `ScopeExtensions \| ((context: NodeServicesContext) => ScopeExtensions)` *(optional)* | Host namespaces added to the [dynamic value](/guide/dynamic-values) resolution scope. Function values are lazy (possibly async) loaders run only when referenced, at most once per event per instance. `event` / `trigger` / `state` cannot be overridden. A function for the whole option is called like `nodeServices`. See [Scope Extensions](/guide/scope-extensions) |
+| `lifecycleHooks` | `LifecycleHooks \| ((context: NodeServicesContext) => LifecycleHooks)` *(optional, since 0.5.0)* | Instance lifecycle hooks: `beforeStartInstance` (may refuse a start; a refusal logs `instance.skipped` with the hook's reason and saves no context), `onInstanceStarted`, `onStep`, `onInstanceEnded` (fire after the context is saved). A function is called like `nodeServices`. See [Lifecycle Hooks](/guide/lifecycle-hooks) |
 
 ### Methods
 
@@ -93,6 +94,20 @@ subjects of the domain — e.g. to show "N instances wait here" before a node is
 deleted. The node does not have to exist in the definition any more. Requires
 a `WorkflowMemory` with `findContexts` (or, as a fallback, `getAllContexts`);
 throws otherwise.
+
+#### findInstances
+
+```typescript
+findInstances(domain: string, query?: ContextQuery): Promise<ContextPage>
+```
+
+*Since 0.5.0.* Query instances across the subjects of a domain by
+`workflowId`, `subjectId`, `currentNodeId`, `isCompleted` and a `startedAt`
+range, ordered by `startedAt` (`order`), one page at a time (`limit`,
+`cursor`). Returns `{ items, nextCursor? }`; `items` are contexts annotated
+with `subjectId`. Uses the memory's `findContextsPage`, or pages the result of
+`findContexts` / `getAllContexts` in process. See
+[Instance Queries](/guide/instance-queries).
 
 #### endInstancesOnNode
 
@@ -709,6 +724,31 @@ interface Logger {
 
 ---
 
+## Lifecycle Hooks
+
+*Since 0.5.0.* Types of `WorkflowManagerConfig.lifecycleHooks`, all exported
+from `@omega-flow/engine`: `LifecycleHooks`, `InstanceHookBase`,
+`BeforeStartInstancePayload`, `StartDecision`, `InstanceStartedPayload`,
+`InstanceStepPayload`, `InstanceEndedPayload`, `InstanceEndReason`. See
+[Lifecycle Hooks](/guide/lifecycle-hooks) for when each hook fires and the
+payloads.
+
+### createResumeEvent
+
+```typescript
+createResumeEvent(
+  target: { domain: string; workflowId: string; subjectId: string; instanceId: string; nodeId: string },
+  data?: Record<string, unknown>,
+  options?: { id?: string; time?: number }
+): Event
+```
+
+Builds an instance-addressed `system:resume` event (`RESUME_EVENT_TYPE` from
+`@omega-flow/types`) for `processEvent`: it resumes only the addressed
+instance and only while it is still parked on `nodeId`. Used to re-drive an
+instance whose node declined an event earlier; see
+[Re-driving a declined action](/guide/lifecycle-hooks#re-driving-a-declined-action).
+
 ## Node Helpers
 
 | Export | Description |
@@ -752,6 +792,7 @@ interface WorkflowMemory {
   saveContext(domain: string, workflowId: string, subjectId: string, context: Context): Promise<void>;
   deleteContext(domain: string, workflowId: string, subjectId: string, instanceId: string): Promise<void>;
   findContexts?(domain: string, query: ContextQuery): Promise<SubjectContext[]>;
+  findContextsPage?(domain: string, query: ContextQuery): Promise<ContextPage>;
 }
 ```
 
@@ -760,7 +801,8 @@ interface WorkflowMemory {
 | `getContexts` | Get all contexts for a workflow and subject |
 | `saveContext` | Save a workflow context |
 | `deleteContext` | Delete a specific workflow instance context |
-| `findContexts` *(optional)* | Find contexts across subjects of a domain (`SubjectContext` = `Context & { subjectId }`). Used by `listInstancesOnNode` / `endInstancesOnNode`; without it the manager falls back to `getAllContexts` when present |
+| `findContexts` *(optional)* | Find contexts across subjects of a domain (`SubjectContext` = `Context & { subjectId }`) matching a [`ContextQuery`](/guide/instance-queries#contextquery). Used by `listInstancesOnNode` / `endInstancesOnNode`; without it the manager falls back to `getAllContexts` when present. With a `limit` it returns one page |
+| `findContextsPage` *(optional, since 0.5.0)* | One page of `findContexts` and the cursor of the next (`ContextPage`). Used by `findInstances`. Helpers for implementers: `pageContexts`, `matchesContextQuery`, `encodeContextCursor` / `decodeContextCursor` |
 
 ### WorkflowScheduler
 

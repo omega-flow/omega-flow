@@ -1,9 +1,10 @@
 import type { Context } from "@omega-flow/types";
 import {
+  type ContextPage,
   type ContextQuery,
   type SubjectContext,
   type WorkflowMemory,
-  matchesContextQuery,
+  pageContexts,
 } from "../WorkflowMemory";
 
 /**
@@ -134,31 +135,41 @@ export class InMemoryWorkflowMemory implements WorkflowMemory {
   /**
    * Find contexts across all subjects of a domain.
    * @param domain - The domain identifier
-   * @param query - Filter by workflow, current node and completion
+   * @param query - Filter, order and page (see {@link ContextQuery})
    * @returns Matching contexts annotated with their subjectId
    */
   async findContexts(
     domain: string,
     query: ContextQuery
   ): Promise<SubjectContext[]> {
-    const result: SubjectContext[] = [];
+    return (await this.findContextsPage(domain, query)).items;
+  }
+
+  /**
+   * One page of {@link findContexts}, with the cursor of the next one.
+   * @param domain - The domain identifier
+   * @param query - Filter, order and page (see {@link ContextQuery})
+   */
+  async findContextsPage(
+    domain: string,
+    query: ContextQuery
+  ): Promise<ContextPage> {
+    const candidates: SubjectContext[] = [];
     const domainContexts = this.contexts.get(domain);
-    if (!domainContexts) {
-      return result;
-    }
-    for (const [workflowId, workflowContexts] of domainContexts) {
+    for (const [workflowId, workflowContexts] of domainContexts ?? []) {
       if (query.workflowId !== undefined && workflowId !== query.workflowId) {
         continue;
       }
       for (const [subjectId, subjectContexts] of workflowContexts) {
+        if (query.subjectId !== undefined && subjectId !== query.subjectId) {
+          continue;
+        }
         for (const context of subjectContexts.values()) {
-          if (matchesContextQuery(context, query)) {
-            result.push({ ...context, subjectId });
-          }
+          candidates.push({ ...context, subjectId });
         }
       }
     }
-    return result;
+    return pageContexts(candidates, query);
   }
 
   /**
