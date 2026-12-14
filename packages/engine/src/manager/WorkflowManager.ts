@@ -8,10 +8,18 @@ import {
 } from "@omega-flow/types";
 import type { WorkflowStore } from "./WorkflowStore";
 import {
+  type ContextPage,
+  type ContextQuery,
   type SubjectContext,
   type WorkflowMemory,
   matchesContextQuery,
+  pageContexts,
 } from "./WorkflowMemory";
+import {
+  type InstanceHookBase,
+  type LifecycleHooks,
+  startRefusalReason,
+} from "./LifecycleHooks";
 import type { WorkflowScheduler } from "./WorkflowScheduler";
 import {
   createDeliveryEvent,
@@ -138,6 +146,30 @@ export interface WorkflowManagerConfig {
   scopeExtensions?:
     | ScopeExtensions
     | ((context: NodeServicesContext) => ScopeExtensions);
+  /**
+   * Instance lifecycle hooks: `beforeStartInstance` (may refuse a start),
+   * `onInstanceStarted`, `onStep` and `onInstanceEnded`. See
+   * {@link LifecycleHooks} for when each fires and what it receives.
+   *
+   * Pass a function to resolve the hooks per event, like `nodeServices`; it
+   * is called once per workflow the event is routed to (and once per
+   * instance ended through `endInstance`, with a synthetic
+   * `system:end_instance` event).
+   *
+   * @example
+   * ```typescript
+   * lifecycleHooks: ({ domain }) => ({
+   *   beforeStartInstance: async () =>
+   *     (await usage.tryCountStart(domain))
+   *       ? undefined
+   *       : { allow: false, reason: "limit_reached" },
+   *   onStep: ({ workflowId, toNodeId }) => stats.add(workflowId, toNodeId),
+   * })
+   * ```
+   */
+  lifecycleHooks?:
+    | LifecycleHooks
+    | ((context: NodeServicesContext) => LifecycleHooks);
 }
 
 /**
@@ -257,6 +289,10 @@ export class WorkflowManager {
   private scopeExtensions?:
     | ScopeExtensions
     | ((context: NodeServicesContext) => ScopeExtensions);
+  /** Host lifecycle hooks, or a factory resolving them per event */
+  private lifecycleHooks?:
+    | LifecycleHooks
+    | ((context: NodeServicesContext) => LifecycleHooks);
 
   /**
    * Creates a new WorkflowManager instance.
@@ -272,6 +308,7 @@ export class WorkflowManager {
     this.logger = config.logger ?? defaultLogger;
     this.nodeServices = config.nodeServices;
     this.scopeExtensions = config.scopeExtensions;
+    this.lifecycleHooks = config.lifecycleHooks;
   }
 
   /**
@@ -281,18 +318,147 @@ export class WorkflowManager {
   private createWorkflowModel(
     workflowDef: Workflow,
     context: NodeServicesContext,
-    logger: Logger
+    logger: Logger,
+    hooks: LifecycleHooks = {}
   ): WorkflowModel {
     const scopeExtensions =
       typeof this.scopeExtensions === "function"
         ? this.scopeExtensions(context)
         : this.scopeExtensions;
-    return new WorkflowModel(
+    const beforeStart = hooks.beforeStartInstance;
+    const model: WorkflowModel = new WorkflowModel(
       workflowDef,
       this.nodeModels,
       this.buildNodeServices(context, logger),
-      { scopeExtensions }
+      {
+        scopeExtensions,
+        ...(beforeStart
+          ? {
+              startGate: async (event: Event) =>
+                startRefusalReason(
+                  await beforeStart({
+                    domain: context.domain,
+                    subjectId: context.subjectId,
+                    workflowId: context.workflowId,
+                    instanceId: model.instanceId,
+                    event,
+                    workflow: workflowDef,
+                    startNodeId: model.getStartNode()?.getId() ?? "",
+                  })
+                ),
+            }
+          : {}),
+      }
     );
+    return model;
+  }
+
+  /** Resolve the lifecycle hooks for one event and workflow. */
+  private resolveHooks(context: NodeServicesContext): LifecycleHooks {
+    const hooks =
+      typeof this.lifecycleHooks === "function"
+        ? this.lifecycleHooks(context)
+        : this.lifecycleHooks;
+    return hooks ?? {};
+  }
+
+  /** Run one notification hook; a throw is logged and swallowed. */
+  private async callHook<P extends InstanceHookBase>(
+    name: "onInstanceStarted" | "onStep" | "onInstanceEnded",
+    hook: ((payload: P) => void | Promise<void>) | undefined,
+    payload: P,
+    logger: Logger
+  ): Promise<void> {
+    if (!hook) {
+      return;
+    }
+    try {
+      await hook(payload);
+    } catch (error) {
+      logger.warn("hook.failed", {
+        hook: name,
+        domain: payload.domain,
+        subjectId: payload.subjectId,
+        workflowId: payload.workflowId,
+        instanceId: payload.instanceId,
+        eventId: payload.event.id,
+        eventType: payload.event.type,
+        error: errorMeta(error),
+      });
+    }
+  }
+
+  /**
+   * Fire the notification hooks for what one event did to an instance: the
+   * history items it appended (from `historyFrom` on), in order. Called
+   * after the context is persisted.
+   */
+  private async emitLifecycle(
+    hooks: LifecycleHooks,
+    workflowDef: Workflow,
+    context: Context,
+    historyFrom: number,
+    base: Omit<InstanceHookBase, "instanceId">,
+    logger: Logger
+  ): Promise<void> {
+    if (!hooks.onInstanceStarted && !hooks.onStep && !hooks.onInstanceEnded) {
+      return;
+    }
+    const nodeType = (id: string | null | undefined) =>
+      workflowDef.flow.nodes.find((n) => n.id === id)?.type;
+    const payloadBase = { ...base, instanceId: context.instanceId };
+
+    for (const item of (context.history ?? []).slice(historyFrom)) {
+      if (item.type === "started") {
+        await this.callHook(
+          "onInstanceStarted",
+          hooks.onInstanceStarted,
+          {
+            ...payloadBase,
+            startedAt: context.startedAt,
+            startNodeId: item.toNodeId ?? "",
+          },
+          logger
+        );
+      } else if (item.type === "step" && item.fromNodeId && item.toNodeId) {
+        const edges = workflowDef.flow.edges.filter(
+          (e) => e.source === item.fromNodeId && e.target === item.toNodeId
+        );
+        const edge = edges.length === 1 ? edges[0] : undefined;
+        await this.callHook(
+          "onStep",
+          hooks.onStep,
+          {
+            ...payloadBase,
+            fromNodeId: item.fromNodeId,
+            toNodeId: item.toNodeId,
+            fromNodeType: nodeType(item.fromNodeId),
+            toNodeType: nodeType(item.toNodeId),
+            ...(edge ? { edgeId: edge.id } : {}),
+            ...(edge?.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+            time: item.time,
+          },
+          logger
+        );
+      } else if (item.type === "completed" || item.type === "ended") {
+        await this.callHook(
+          "onInstanceEnded",
+          hooks.onInstanceEnded,
+          {
+            ...payloadBase,
+            reason:
+              item.type === "completed"
+                ? "completed"
+                : (context.endReason ?? item.reason ?? "ended"),
+            lastNodeId: item.fromNodeId ?? null,
+            startedAt: context.startedAt,
+            endedAt: item.time,
+            context,
+          },
+          logger
+        );
+      }
+    }
   }
 
   /**
@@ -628,10 +794,13 @@ export class WorkflowManager {
     subjectId: string,
     logger: Logger
   ): Promise<void> {
+    const servicesContext = { event, domain, subjectId, workflowId: workflowDef.id };
+    const hooks = this.resolveHooks(servicesContext);
     const workflow = this.createWorkflowModel(
       workflowDef,
-      { event, domain, subjectId, workflowId: workflowDef.id },
-      logger
+      servicesContext,
+      logger,
+      hooks
     );
     workflow.start();
 
@@ -653,6 +822,21 @@ export class WorkflowManager {
       throw error;
     }
 
+    // The host's beforeStartInstance hook refused the start: nothing past
+    // the start node ran and nothing is persisted.
+    if (workflow.startRefusal !== undefined) {
+      logger.info("instance.skipped", {
+        domain,
+        subjectId,
+        workflowId: workflowDef.id,
+        eventId: event.id,
+        eventType: event.type,
+        reason: workflow.startRefusal,
+        refusedBy: "beforeStartInstance",
+      });
+      return;
+    }
+
     // If workflow is still waiting on the start node, it wasn't triggered by this event
     if (
       workflow.getStatus() === WorkflowStatus.Waiting &&
@@ -666,6 +850,14 @@ export class WorkflowManager {
       domain,
       workflowDef.id,
       subjectId,
+      logger
+    );
+    await this.emitLifecycle(
+      hooks,
+      workflowDef,
+      workflow.getContext(),
+      0,
+      { domain, subjectId, workflowId: workflowDef.id, event },
       logger
     );
   }
@@ -686,15 +878,19 @@ export class WorkflowManager {
     subjectId: string,
     logger: Logger
   ): Promise<void> {
+    const servicesContext = { event, domain, subjectId, workflowId: workflowDef.id };
+    const hooks = this.resolveHooks(servicesContext);
     if (this.isOrphaned(workflowDef, context)) {
-      await this.endOrphanedInstance(domain, subjectId, context, event, logger);
+      await this.endOrphanedInstance(domain, subjectId, context, event, logger, hooks);
       return;
     }
 
+    const historyFrom = context.history?.length ?? 0;
     const workflow = this.createWorkflowModel(
       workflowDef,
-      { event, domain, subjectId, workflowId: workflowDef.id },
-      logger
+      servicesContext,
+      logger,
+      hooks
     );
     workflow.setContext(context);
     workflow.start();
@@ -721,6 +917,14 @@ export class WorkflowManager {
       domain,
       workflowDef.id,
       subjectId,
+      logger
+    );
+    await this.emitLifecycle(
+      hooks,
+      workflowDef,
+      workflow.getContext(),
+      historyFrom,
+      { domain, subjectId, workflowId: workflowDef.id, event },
       logger
     );
   }
@@ -965,8 +1169,10 @@ export class WorkflowManager {
       return false;
     }
 
+    const servicesContext = { event, domain, subjectId, workflowId };
+    const hooks = this.resolveHooks(servicesContext);
     if (this.isOrphaned(workflowDef, context)) {
-      await this.endOrphanedInstance(domain, subjectId, context, event, logger);
+      await this.endOrphanedInstance(domain, subjectId, context, event, logger, hooks);
       return false;
     }
 
@@ -981,10 +1187,12 @@ export class WorkflowManager {
       return false;
     }
 
+    const historyFrom = context.history?.length ?? 0;
     const workflow = this.createWorkflowModel(
       workflowDef,
-      { event, domain, subjectId, workflowId },
-      logger
+      servicesContext,
+      logger,
+      hooks
     );
     workflow.setContext(context);
     workflow.start();
@@ -1016,6 +1224,14 @@ export class WorkflowManager {
       subjectId,
       logger
     );
+    await this.emitLifecycle(
+      hooks,
+      workflowDef,
+      updatedContext,
+      historyFrom,
+      { domain, subjectId, workflowId, event },
+      logger
+    );
     return resumed;
   }
 
@@ -1040,7 +1256,8 @@ export class WorkflowManager {
     subjectId: string,
     context: Context,
     event: Event,
-    logger: Logger
+    logger: Logger,
+    hooks: LifecycleHooks
   ): Promise<void> {
     logger.warn("instance.orphaned", {
       domain,
@@ -1051,7 +1268,15 @@ export class WorkflowManager {
       eventId: event.id,
       eventType: event.type,
     });
-    await this.endContext(domain, subjectId, context, ORPHANED_REASON, logger);
+    await this.endContext(
+      domain,
+      subjectId,
+      context,
+      ORPHANED_REASON,
+      logger,
+      hooks,
+      event
+    );
   }
 
   /**
@@ -1065,7 +1290,9 @@ export class WorkflowManager {
     subjectId: string,
     context: Context,
     reason: string,
-    logger: Logger
+    logger: Logger,
+    hooks: LifecycleHooks,
+    event: Event
   ): Promise<void> {
     const now = Date.now();
     const subscriptions = context.subscriptions ?? [];
@@ -1100,6 +1327,23 @@ export class WorkflowManager {
       nodeId: context.currentNodeId,
       reason,
     });
+    await this.callHook(
+      "onInstanceEnded",
+      hooks.onInstanceEnded,
+      {
+        domain,
+        subjectId,
+        workflowId: context.workflowId,
+        instanceId: context.instanceId,
+        event,
+        reason,
+        lastNodeId: context.currentNodeId,
+        startedAt: context.startedAt,
+        endedAt: now,
+        context: ended,
+      },
+      logger
+    );
 
     // Best effort after the save: a leftover subscription is harmless (its
     // deliveries are dropped because the instance is completed, and the
@@ -1138,6 +1382,42 @@ export class WorkflowManager {
         });
       }
     }
+  }
+
+  /**
+   * Query instances across the subjects of a domain: by workflow, subject,
+   * current node, status and start time, ordered by `startedAt`, one page at
+   * a time (see {@link ContextQuery}).
+   *
+   * Uses the memory's `findContextsPage` when it has one. Otherwise it reads
+   * every match through `findContexts` (or `getAllContexts`) and pages in
+   * process, so `limit` saves nothing there but the result shape is the same.
+   *
+   * @param domain - The domain identifier
+   * @param query - Filter, order and page
+   * @returns The page's contexts (each with its `subjectId`) and the cursor
+   *          of the next page, if any
+   */
+  async findInstances(domain: string, query: ContextQuery = {}): Promise<ContextPage> {
+    if (this.workflowMemory.findContextsPage) {
+      return this.workflowMemory.findContextsPage(domain, query);
+    }
+    const { limit: _limit, cursor: _cursor, ...filters } = query;
+    let all: SubjectContext[];
+    if (this.workflowMemory.findContexts) {
+      all = await this.workflowMemory.findContexts(domain, filters);
+    } else {
+      const legacy = this.workflowMemory as WorkflowMemory & {
+        getAllContexts?: (domain: string) => Promise<SubjectContext[]>;
+      };
+      if (typeof legacy.getAllContexts !== "function") {
+        throw new Error(
+          "The configured WorkflowMemory cannot list instances: implement findContexts(domain, query)"
+        );
+      }
+      all = await legacy.getAllContexts(domain);
+    }
+    return pageContexts(all, query);
   }
 
   /**
@@ -1258,13 +1538,14 @@ export class WorkflowManager {
   ): Promise<boolean> {
     // A factory logger resolves per event; give it a synthetic one carrying
     // the routing, so host correlation fields still apply.
-    const logger = this.resolveLogger({
+    const endEvent: Event = {
       id: `end_${instanceId}`,
       type: "system:end_instance",
       time: Date.now(),
       domain,
       subjectId,
-    });
+    };
+    const logger = this.resolveLogger(endEvent);
     const contexts = await this.workflowMemory.getContexts(
       domain,
       workflowId,
@@ -1285,7 +1566,9 @@ export class WorkflowManager {
         subjectId,
         context,
         options.reason ?? "ended_by_host",
-        logger
+        logger,
+        this.resolveHooks({ event: endEvent, domain, subjectId, workflowId }),
+        endEvent
       );
       return true;
     } catch (error) {
