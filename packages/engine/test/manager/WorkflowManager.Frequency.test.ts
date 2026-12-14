@@ -7,6 +7,7 @@ import {
   InMemoryWorkflowScheduler,
 } from "../../src/manager";
 import nodeTypes from "../../src/nodes";
+import TriggerModel from "../../src/nodes/TriggerModel";
 
 describe("WorkflowManager Frequency", () => {
   let manager: WorkflowManager;
@@ -557,6 +558,175 @@ describe("WorkflowManager Frequency", () => {
 
       // Restore Date.now
       Date.now = originalNow;
+    });
+  });
+
+  describe("Frequency: every_match", () => {
+    // order.created starts; the instance then waits for a second event.
+    const waitingWorkflow = (
+      waitFor: string,
+      frequency: Workflow["options"]["frequency"]
+    ): Workflow => ({
+      id: "every-match-workflow",
+      name: "Every Match Workflow",
+      flow: {
+        nodes: [
+          {
+            id: "start",
+            type: "Trigger",
+            data: { label: "Order Created", params: { event: "order.created" } },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: "wait",
+            type: "Trigger",
+            data: { label: "Wait", params: { event: waitFor } },
+            position: { x: 0, y: 100 },
+          },
+          {
+            id: "end",
+            type: "Exit",
+            data: { label: "End" },
+            position: { x: 0, y: 200 },
+          },
+        ],
+        edges: [
+          { id: "e1", source: "start", target: "wait" },
+          { id: "e2", source: "wait", target: "end" },
+        ],
+      },
+      options: { frequency },
+    });
+
+    const orderEvent = (id: string, orderId: string, time = Date.now()) => ({
+      id,
+      type: "order.created",
+      time,
+      data: { userId: "user-1", orderId },
+    });
+
+    const contextsOf = () =>
+      memory.getContexts(testDomain, "every-match-workflow", "user-1");
+
+    it("starts an instance per matching event, concurrent with active ones", async () => {
+      await store.setWorkflow(
+        testDomain,
+        waitingWorkflow("payment.completed", { type: "every_match" })
+      );
+
+      await manager.processEvent(orderEvent("e1", "order-1"));
+      await manager.processEvent(orderEvent("e2", "order-2"));
+
+      const contexts = await contextsOf();
+      expect(contexts).toHaveLength(2);
+      expect(contexts.every((ctx) => !ctx.isCompleted)).toBe(true);
+      expect(contexts.every((ctx) => ctx.currentNodeId === "wait")).toBe(true);
+      expect(
+        contexts.map((ctx) => ctx.triggerEvent?.data.orderId).sort()
+      ).toEqual(["order-1", "order-2"]);
+    });
+
+    it("lets one event resume instance A and start instance B", async () => {
+      // Repeat purchase: A waits for the NEXT order of the subject. The wait
+      // node only accepts an order other than the one A started for (as a
+      // host's same-entity filter would), so the start event does not
+      // run straight through it.
+      class NextOrderTrigger extends TriggerModel {
+        static create(node) {
+          return new this(node);
+        }
+        matchesTriggerEvent(event) {
+          const trigger = this.services.instance?.triggerEvent;
+          return (
+            super.matchesTriggerEvent(event) &&
+            trigger?.data.orderId !== event.data.orderId
+          );
+        }
+      }
+      const workflow = waitingWorkflow("order.created", { type: "every_match" });
+      workflow.flow.nodes[1].type = "NextOrderTrigger";
+      await store.setWorkflow(testDomain, workflow);
+      const localManager = new WorkflowManager({
+        workflowStore: store,
+        workflowMemory: memory,
+        workflowScheduler: scheduler,
+        nodeModels: { ...nodeTypes, NextOrderTrigger },
+        eventExtractor: (event) => [testDomain, event.data.userId],
+      });
+
+      await localManager.processEvent(orderEvent("e1", "order-1"));
+      const [a] = await contextsOf();
+      expect(a.currentNodeId).toBe("wait");
+
+      await localManager.processEvent(orderEvent("e2", "order-2"));
+
+      const contexts = await contextsOf();
+      expect(contexts).toHaveLength(2);
+      const resumedA = contexts.find((ctx) => ctx.instanceId === a.instanceId);
+      const startedB = contexts.find((ctx) => ctx.instanceId !== a.instanceId);
+      expect(resumedA.isCompleted).toBe(true);
+      expect(startedB.isCompleted).toBe(false);
+      expect(startedB.currentNodeId).toBe("wait");
+      expect(startedB.triggerEvent?.id).toBe("e2");
+    });
+
+    it("does not start an instance when the start node does not match", async () => {
+      await store.setWorkflow(
+        testDomain,
+        waitingWorkflow("payment.completed", { type: "every_match" })
+      );
+
+      await manager.processEvent(orderEvent("e1", "order-1"));
+      await manager.processEvent({
+        id: "p1",
+        type: "payment.completed",
+        time: Date.now(),
+        data: { userId: "user-1" },
+      });
+
+      const contexts = await contextsOf();
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0].isCompleted).toBe(true);
+    });
+
+    it("counts the interval from the last start, active instances included", async () => {
+      await store.setWorkflow(
+        testDomain,
+        waitingWorkflow("payment.completed", { type: "every_match", interval: 5 })
+      );
+
+      const startTime = Date.now();
+      const originalNow = Date.now;
+      try {
+        Date.now = jest.fn(() => startTime);
+        await manager.processEvent(orderEvent("e1", "order-1", startTime));
+        expect(await contextsOf()).toHaveLength(1);
+
+        // 2 s later: inside the interval, skipped although A is still active.
+        Date.now = jest.fn(() => startTime + 2000);
+        await manager.processEvent(orderEvent("e2", "order-2", startTime + 2000));
+        expect(await contextsOf()).toHaveLength(1);
+
+        // 6 s after the first start: a second concurrent instance.
+        Date.now = jest.fn(() => startTime + 6000);
+        await manager.processEvent(orderEvent("e3", "order-3", startTime + 6000));
+        let contexts = await contextsOf();
+        expect(contexts).toHaveLength(2);
+        expect(contexts.every((ctx) => !ctx.isCompleted)).toBe(true);
+
+        // 9 s: 3 s after the LAST start (6 s) -> still inside the interval.
+        Date.now = jest.fn(() => startTime + 9000);
+        await manager.processEvent(orderEvent("e4", "order-4", startTime + 9000));
+        expect(await contextsOf()).toHaveLength(2);
+
+        // 11 s: 5 s after the last start -> starts again.
+        Date.now = jest.fn(() => startTime + 11000);
+        await manager.processEvent(orderEvent("e5", "order-5", startTime + 11000));
+        contexts = await contextsOf();
+        expect(contexts).toHaveLength(3);
+      } finally {
+        Date.now = originalNow;
+      }
     });
   });
 });

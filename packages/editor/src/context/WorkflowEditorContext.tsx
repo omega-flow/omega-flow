@@ -21,6 +21,8 @@ import type {
   WorkflowEditorProps,
 } from "./types";
 import { defaultNodeTypes } from "../nodes";
+import { uniqueNodeName } from "../utils/nodeName";
+import { isEditNodeChange } from "../utils/nodeChanges";
 
 // Action types for reducer
 type Action =
@@ -226,10 +228,9 @@ function reducer(state: WorkflowEditorState, action: Action): WorkflowEditorStat
           newSelectedId = null;
         }
       }
-      // Only mark dirty for position/data changes, not selections
-      const hasDirtyChange = action.payload.some(
-        (c) => c.type === "position" || c.type === "dimensions" || c.type === "remove"
-      );
+      // Only edits mark the workflow dirty — not selections, and not the
+      // dimension measurements ReactFlow emits when nodes first render.
+      const hasDirtyChange = action.payload.some(isEditNodeChange);
       return {
         ...state,
         nodes: newNodes,
@@ -339,12 +340,17 @@ export function WorkflowEditorProvider({
         id: generateNodeId(type),
         type,
         position,
-        data: { ...nodeTypeDef.defaultData },
+        data: {
+          ...nodeTypeDef.defaultData,
+          // Unique default name ("Action", "Action 2", …) so the node's
+          // state is addressable from other nodes via {{state.<name>.…}}
+          name: uniqueNodeName(type, state.nodes),
+        },
       };
 
       dispatch({ type: "ADD_NODE", payload: newNode });
     },
-    [state.nodeTypes]
+    [state.nodeTypes, state.nodes]
   );
 
   const updateNode = useCallback(
@@ -505,4 +511,13 @@ export function useWorkflowEditorContext(): WorkflowEditorContextValue {
     );
   }
   return context;
+}
+
+/**
+ * Like {@link useWorkflowEditorContext} but returns null outside a
+ * WorkflowEditorProvider. For primitives that degrade gracefully when used
+ * standalone (e.g. DynamicValueField's node-state picker).
+ */
+export function useOptionalWorkflowEditorContext(): WorkflowEditorContextValue | null {
+  return useContext(WorkflowEditorContext);
 }

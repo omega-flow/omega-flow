@@ -22,6 +22,9 @@ new WorkflowManager(config: WorkflowManagerConfig)
 | `nodeModels` | `NodeModelRegistry` | Map of node type names to their NodeModel classes (`Record<string, NodeModelClass>`) |
 | `subscriptionStore` | `SubscriptionStore` *(optional)* | Storage backend for cross-subject [event subscriptions](/guide/event-subscriptions). Absent → subscriptions disabled, zero behavior change |
 | `eventExtractor` | `(event: Event) => [string, string]` *(optional)* | Fallback to derive `[domain, subjectId]` from events without explicit envelope routing. Events carrying top-level `domain`/`subjectId` route by them directly (the extractor is not called); an event with neither is a routing error |
+| `logger` | `Logger \| ((event: Event) => Logger)` *(optional)* | Where the engine writes lifecycle output. A function is resolved once per event, so a shared manager can log through a per-tenant child logger. Defaults to [`defaultLogger`](#logger) |
+| `nodeServices` | `NodeServicesExtension \| ((context: NodeServicesContext) => NodeServicesExtension)` *(optional)* | Extra services merged into every node's `this.services`. A function is called once per workflow the event is routed to. Engine-owned keys always win |
+| `scopeExtensions` | `ScopeExtensions \| ((context: NodeServicesContext) => ScopeExtensions)` *(optional)* | Host namespaces added to the [dynamic value](/guide/dynamic-values) resolution scope. Function values are lazy (possibly async) loaders run only when referenced, at most once per event per instance. `event` / `trigger` / `state` cannot be overridden. See [Scope Extensions](/guide/scope-extensions) |
 
 ### Methods
 
@@ -68,6 +71,74 @@ implementation details, listed here only to explain the observable behavior:
   longer parked on the node recorded in `event.delivery.nodeId` — this makes
   redelivery idempotent.
 :::
+
+#### listInstancesOnNode
+
+```typescript
+listInstancesOnNode(domain: string, workflowId: string, nodeId: string): Promise<InstanceRef[]>
+
+interface InstanceRef {
+  domain: string;
+  workflowId: string;
+  subjectId: string;
+  instanceId: string;
+  currentNodeId: string | null;
+  startedAt: number;
+}
+```
+
+Lists the active instances of a workflow parked on a node, across all
+subjects of the domain — e.g. to show "N instances wait here" before a node is
+deleted. The node does not have to exist in the definition any more. Requires
+a `WorkflowMemory` with `findContexts` (or, as a fallback, `getAllContexts`);
+throws otherwise.
+
+#### endInstancesOnNode
+
+```typescript
+endInstancesOnNode(
+  domain: string,
+  workflowId: string,
+  nodeId: string,
+  options?: { reason?: string }
+): Promise<InstanceRef[]>
+```
+
+Ends every active instance parked on the node where it stands and returns
+those that were ended. Each context is marked `isCompleted` with
+`endReason` (default `"ended_by_host"`) and an `ended` history item; its
+subscriptions are removed and its pending timeouts are dropped when they fire.
+Nothing downstream of the node runs. An instance that moved on in the
+meantime is skipped; a failing save is logged (`instance.end_failed`) and
+skipped.
+
+#### endInstance
+
+```typescript
+endInstance(
+  domain: string,
+  workflowId: string,
+  subjectId: string,
+  instanceId: string,
+  options?: { reason?: string; expectedNodeId?: string }
+): Promise<boolean>
+```
+
+Ends one active instance the same way. Returns `false` if it does not exist,
+is already completed, or (with `expectedNodeId`) is parked elsewhere.
+
+#### rearmOverdueWaits
+
+```typescript
+rearmOverdueWaits(domain: string, workflowId: string): Promise<InstanceRef[]>
+```
+
+Call after re-enabling a disabled workflow. For every active instance, the node
+it is parked on re-schedules its overdue timers (`NodeModel.rearmTimers`): a
+`Wait` / `TriggerOrTimeout` past its deadline gets its timeout again with
+delay 0. Returns the instances that were re-armed. Does nothing for a
+disabled or missing workflow; instances on a deleted node are skipped. Needs
+`findContexts` (or `getAllContexts`) on the memory, like `listInstancesOnNode`.
 
 #### getScheduler
 
@@ -121,7 +192,12 @@ Executes a single workflow instance. Manages the lifecycle of workflow execution
 ### Constructor
 
 ```typescript
-new WorkflowModel(workflow: Workflow, nodeModels: NodeModelRegistry, services?: NodeServices)
+new WorkflowModel(
+  workflow: Workflow,
+  nodeModels: NodeModelRegistry,
+  services?: NodeServices,
+  options?: WorkflowModelOptions
+)
 ```
 
 | Parameter | Type | Description |
@@ -129,6 +205,7 @@ new WorkflowModel(workflow: Workflow, nodeModels: NodeModelRegistry, services?: 
 | `workflow` | `Workflow` | The workflow definition to execute |
 | `nodeModels` | `NodeModelRegistry` | Map of node type names to their classes |
 | `services` | `NodeServices` | Optional services bag injected into all nodes |
+| `options` | `WorkflowModelOptions` | Optional settings: `{ scopeExtensions?: ScopeExtensions }` (see [Scope Extensions](/guide/scope-extensions)) |
 
 ### Properties
 
@@ -295,6 +372,83 @@ getData(): any
 
 Returns the node's data payload (params, configuration).
 
+#### getName
+
+```typescript
+getName(): string
+```
+
+The node's display name (`data.name` set in the editor, falling back to the
+node type). Display-only — [dynamic value](/guide/dynamic-values) state
+references always use the node id (`state.<nodeId>.…`), so renaming a node
+never breaks templates.
+
+#### getScope
+
+```typescript
+getScope(): ResolutionScope
+```
+
+The current [dynamic value](/guide/dynamic-values) resolution scope
+(`{ event, trigger, state }` plus host [scope extensions](/guide/scope-extensions)).
+Provided by the `WorkflowModel` while an event is being processed; empty
+outside a workflow run. Lazy host namespaces are `undefined` until loaded
+with `loadScope()`.
+
+#### loadScope
+
+```typescript
+loadScope(namespaces?: Iterable<string>): Promise<ResolutionScope>
+```
+
+Loads the lazy [scope extension](/guide/scope-extensions) namespaces the node
+needs and returns the fresh scope. Without arguments it loads the namespaces
+referenced by `{{…}}` templates anywhere in the node's `data`. Each namespace
+is loaded at most once per event per instance; unknown names are ignored.
+
+#### resolveValue
+
+```typescript
+resolveValue(value: unknown): unknown
+```
+
+Resolves one value that may contain template placeholders (scope paths in
+double curly braces) against the
+current scope. A string that is exactly one placeholder keeps the resolved
+value's type; embedded placeholders produce a string; non-strings pass
+through.
+
+#### resolveParams
+
+```typescript
+resolveParams(): any
+```
+
+Returns `data.params` with every template placeholder deep-resolved against
+the current scope. Never mutates the node definition.
+
+#### resolveParamsAsync
+
+```typescript
+resolveParamsAsync(): Promise<any>
+```
+
+Like `resolveParams()`, but first loads the lazy scope namespaces the params
+reference. The built-in Action uses it for `resolvedParams`.
+
+#### Static: stateFields / getStateFields
+
+```typescript
+static stateFields?: StateFieldsDeclaration;
+getStateFields(): StateFieldDefinition[];
+```
+
+The fields the node type writes into its state — the same
+[declaration](/api/types#statefieldsdeclaration) the editor's
+`NodeTypeDefinition.stateFields` takes, so a host declares it once and uses
+it on both sides. `getStateFields()` evaluates it for the concrete node.
+Descriptive only: the engine does not validate state writes against it.
+
 #### getState
 
 ```typescript
@@ -379,10 +533,25 @@ Determines the next node to execute. Must be overridden by subclasses.
 
 **Returns:** The next NodeModel, or `null` to end the workflow.
 
+#### rearmTimers
+
+```typescript
+async rearmTimers(event: Event): Promise<boolean>
+```
+
+Called by `WorkflowManager.rearmOverdueWaits` on the node an instance is
+parked on, with a synthetic event carrying the current time. Re-schedule the
+node's own overdue timers and return `true`; node state changes are
+persisted. The default returns `false`; `WaitModel` / `TriggerOrTimeout`
+re-schedule their timeout when the deadline has passed (throttled to once a
+minute).
+
 #### getSubscription
 
 ```typescript
-getSubscription(context: Context): SubscriptionRequest | null
+getSubscription(
+  context: Context
+): SubscriptionRequest | null | Promise<SubscriptionRequest | null>
 ```
 
 Declares the cross-subject [event subscription](/guide/event-subscriptions)
@@ -392,8 +561,9 @@ node (only when a `SubscriptionStore` is configured); the manager registers
 and cleans up the subscription — nodes only declare interest.
 
 The base implementation returns `null` (no subscription). Built-in `Trigger`
-and `TriggerOrTimeout` implement it from their `params.match` section; custom
-nodes can override it freely.
+and `TriggerOrTimeout` implement it (async) from their `params.match`
+section; custom nodes can override it freely, sync or async — the manager
+awaits the result.
 
 ```typescript
 interface SubscriptionRequest {
@@ -451,17 +621,25 @@ import type { NodeModelClass, NodeModelRegistry } from "@omega-flow/engine";
 
 ## NodeServices
 
-Interface for services injected into nodes by the workflow engine. This provides an extensible way to give nodes access to infrastructure without polluting the base class with individual properties.
+Services injected into nodes by the engine, so nodes reach infrastructure without the base class growing a property per dependency.
 
 ```typescript
 interface NodeServices {
   scheduler?: WorkflowScheduler;
+  logger?: Logger;
+  instance?: NodeInstanceInfo;
+  [key: string]: unknown; // host-provided services
 }
 ```
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `scheduler` | `WorkflowScheduler` | Optional scheduler for nodes that need to schedule future events |
+| `scheduler` | `WorkflowScheduler` | Scheduler for nodes that schedule future events |
+| `logger` | `Logger` | The configured logger — see [Logger](#logger) |
+| `instance` | `NodeInstanceInfo` | Identity of the run this node belongs to |
+| *(anything else)* | `unknown` | Host services passed through `WorkflowManagerConfig.nodeServices` |
+
+The first three are owned by the engine and are applied last, so a host cannot replace them.
 
 Nodes access services via `this.services`:
 
@@ -471,7 +649,70 @@ if (this.services.scheduler) {
 }
 ```
 
-When using `WorkflowManager`, services are automatically constructed and injected. When using `WorkflowModel` directly, pass services as the third constructor argument.
+When using `WorkflowManager`, services are constructed and injected automatically. When using `WorkflowModel` directly, pass them as the third constructor argument — the model still fills in `instance` itself.
+
+### NodeInstanceInfo
+
+```typescript
+interface NodeInstanceInfo {
+  workflowId: string;
+  instanceId: string;      // "" until the model has started
+  domain?: string;         // set when running under a WorkflowManager
+  subjectId?: string;
+  triggerEvent?: Event;    // the event that started this instance
+}
+```
+
+Maintained by the engine: `instanceId` is published on `start()`, `triggerEvent` on every context restore and when the start node fires. While the start node evaluates an event, `triggerEvent` holds that event (the trigger candidate) and is cleared again if the start node does not fire. It is always the same event as the resolution scope's `trigger`. All nodes of one run share the same object, so they always observe the current values.
+
+### NodeServicesContext
+
+Passed to a `nodeServices` factory.
+
+```typescript
+interface NodeServicesContext {
+  event: Event;
+  domain: string;
+  subjectId: string;
+  workflowId: string;
+}
+```
+
+### NodeServicesExtension
+
+`Omit<NodeServices, "scheduler" | "logger" | "instance">` — the part of the services bag a host may contribute.
+
+---
+
+## Logger
+
+The interface the engine logs through. See [Logging](/guide/engine-execution#logging) for the event names it emits.
+
+```typescript
+interface Logger {
+  debug(event: string, meta?: Record<string, unknown>): void;
+  info(event: string, meta?: Record<string, unknown>): void;
+  warn(event: string, meta?: Record<string, unknown>): void;
+  error(event: string, meta?: Record<string, unknown>): void;
+}
+```
+
+`defaultLogger` is exported and used when no logger is configured: no-op at debug and info level, `console.warn` / `console.error` for the rest.
+
+---
+
+## Node Helpers
+
+| Export | Description |
+|--------|-------------|
+| `evaluateConditions(conditions, facts, scope?)` | Evaluates the editor's `Conditions` format against a facts object. Custom Condition nodes use it to run the same rules over their own facts instead of `event.data`. With a `scope`, facts whose first segment is a scope namespace resolve against it |
+| `findConditionScopeReferences(conditions)` | Scope namespaces a `Conditions` tree references (fact roots and value templates) — pass to `loadScope()` |
+| `resolveTemplate(template, values)` | Resolves `{{path}}` placeholders against a values object |
+| `resolveValue` / `resolveDeep` / `resolvePath` | Resolve one value / a params structure / a dot path against a scope |
+| `buildResolutionScope(nodes, event, triggerEvent, extensions?)` | Builds a `ResolutionScope`; extension keys colliding with `event` / `trigger` / `state` are ignored |
+| `findScopeReferences(value)` | Namespaces referenced by `{{…}}` templates anywhere in a value |
+| `ENGINE_SCOPE_NAMESPACES` | `["event", "trigger", "state"]` |
+| Types: `ResolutionScope`, `ScopeExtensions`, `ScopeNamespaceLoader`, `ScopeLoaderContext`, `WorkflowModelOptions` | See [Scope Extensions](/guide/scope-extensions) |
 
 ---
 
@@ -678,7 +919,14 @@ Pauses workflow for a duration.
 |--------|------|-------------|
 | `data.params.duration` | `number` | Wait duration in milliseconds |
 
-**acceptEvent:** Returns `false` while waiting, `true` when duration elapsed
+**acceptEvent:** The first event starts the wait and schedules an addressed
+`system:timeout` (see [Timeouts are addressed](/guide/engine-execution#timeouts-are-addressed)).
+Returns `true` when that timeout arrives past the deadline; any other event
+leaves it pending (an overdue timeout is re-scheduled). Without a scheduler,
+the first event past the deadline resolves it.
+
+Overridable hooks: `isOwnTimeout(event)`, `resolvesWait(event)` (protected),
+`scheduleTimeout(source, time, delayMs)` (protected).
 
 **nextNode:** Returns first connected node
 
@@ -692,7 +940,7 @@ Waits for event or timeout, whichever comes first.
 | `data.params.duration` | `number` | Timeout duration in milliseconds |
 | `data.params.match` | `{ subjectId?: string }` *(optional)* | Cross-subject wait — same contract as on `Trigger`; the subscription's TTL safety net is derived from `duration`. See [Event Subscriptions](/guide/event-subscriptions) |
 
-**acceptEvent:** Returns `true` on matching event or timeout, recording which one resolved in state
+**acceptEvent:** Returns `true` on a matching event or on its own timeout past the deadline (same rule as `Wait`), recording which one resolved in state
 
 **nextNode:** Returns node from `"trigger"` or `"timeout"` handle based on which path resolved
 

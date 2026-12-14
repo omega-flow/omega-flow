@@ -9,7 +9,12 @@ import {
   PutCommand,
   QueryCommand,
 } from "@aws-sdk/lib-dynamodb";
-import type { WorkflowMemory } from "@omega-flow/engine";
+import {
+  type ContextQuery,
+  type SubjectContext,
+  type WorkflowMemory,
+  matchesContextQuery,
+} from "@omega-flow/engine";
 import type { Context } from "@omega-flow/types";
 import { OptimisticLockError } from "../errors";
 
@@ -18,7 +23,8 @@ export interface DynamoDBWorkflowMemoryConfig {
   tableName: string;
   /**
    * Name of the GSI with `domain` as partition key and `subjectId` as sort key.
-   * Required for `getAllContexts` and `getAllContextsForSubject`.
+   * Required for `getAllContexts`, `getAllContextsForSubject` and
+   * `findContexts`.
    * Defaults to `domain-subjectId-index`.
    */
   gsiName?: string;
@@ -53,7 +59,8 @@ interface ContextItem {
  *   updatedAt = epoch ms, set on every save
  *
  * GSI (domain-subjectId-index):
- *   domain (pk), subjectId (sk) — enables getAllContexts and getAllContextsForSubject queries.
+ *   domain (pk), subjectId (sk) — enables getAllContexts, getAllContextsForSubject
+ *   and findContexts queries.
  *
  * Assumes domain / workflowId / subjectId do not contain '#'.
  */
@@ -263,6 +270,70 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
       for (const item of result.Items ?? []) {
         const ci = item as ContextItem;
         contexts.push({ ...ci.data, subjectId: ci.subjectId });
+      }
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey);
+
+    return contexts;
+  }
+
+  /**
+   * Find contexts across all subjects of a domain (`WorkflowMemory.findContexts`),
+   * e.g. the active instances of one workflow parked on one node.
+   *
+   * Queries the `domain-subjectId-index` GSI for the domain and narrows it
+   * with a filter expression (`contextKey` prefix for the workflow,
+   * `isCompleted`, `data.currentNodeId`). The filter saves transfer, not read
+   * capacity: the whole domain partition of the index is read, which is fine
+   * for an occasional admin action but not for the event path.
+   */
+  async findContexts(
+    domain: string,
+    query: ContextQuery
+  ): Promise<SubjectContext[]> {
+    const filters: string[] = [];
+    const names: Record<string, string> = { "#domain": "domain" };
+    const values: Record<string, unknown> = { ":domain": domain };
+
+    if (query.workflowId !== undefined) {
+      filters.push("begins_with(contextKey, :workflowPrefix)");
+      values[":workflowPrefix"] = `${domain}#${query.workflowId}#`;
+    }
+    if (query.isCompleted !== undefined) {
+      filters.push("isCompleted = :isCompleted");
+      values[":isCompleted"] = query.isCompleted;
+    }
+    if (query.currentNodeId !== undefined) {
+      filters.push("#data.#currentNodeId = :currentNodeId");
+      names["#data"] = "data";
+      names["#currentNodeId"] = "currentNodeId";
+      values[":currentNodeId"] = query.currentNodeId;
+    }
+
+    const contexts: SubjectContext[] = [];
+    let lastKey: Record<string, unknown> | undefined;
+
+    do {
+      const result = await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          IndexName: this.gsiName,
+          KeyConditionExpression: "#domain = :domain",
+          ...(filters.length > 0
+            ? { FilterExpression: filters.join(" AND ") }
+            : {}),
+          ExpressionAttributeNames: names,
+          ExpressionAttributeValues: values,
+          ExclusiveStartKey: lastKey,
+        })
+      );
+      for (const item of result.Items ?? []) {
+        const ci = item as ContextItem;
+        // Re-check in process: authoritative for any backend quirk (e.g. a
+        // context saved before isCompleted was mirrored on the item).
+        if (matchesContextQuery(ci.data, query)) {
+          contexts.push({ ...ci.data, subjectId: ci.subjectId });
+        }
       }
       lastKey = result.LastEvaluatedKey;
     } while (lastKey);

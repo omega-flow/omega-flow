@@ -27,9 +27,15 @@ export interface ContextSubscription {
 
 export interface WorkflowHistoryItem {
   time: number;
-  type: "started" | "step" | "completed";
+  /**
+   * `ended`: the instance was ended without running to the end of the graph —
+   * its node was deleted (`reason: "orphaned"`) or the host ended it.
+   */
+  type: "started" | "step" | "completed" | "ended";
   fromNodeId?: string | null;
   toNodeId?: string | null;
+  /** Why the instance was ended (`type: "ended"` only) */
+  reason?: string;
 }
 
 export interface Context {
@@ -60,6 +66,12 @@ export interface Context {
    * instance parks on a node that declares one, deleted when it advances).
    */
   subscriptions?: ContextSubscription[];
+  /**
+   * Set when the instance was ended (`isCompleted: true`) without running to
+   * the end of the graph: `"orphaned"` when the node it was parked on no
+   * longer exists, otherwise the reason the host passed when ending it.
+   */
+  endReason?: string;
 }
 
 // Context schema definition

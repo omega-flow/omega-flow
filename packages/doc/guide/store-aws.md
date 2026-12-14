@@ -192,6 +192,7 @@ The store implements the full `WorkflowMemory` interface (`getContexts`, `saveCo
 | `getContext(domain, workflowId, subjectId, instanceId)` | Fetch a single context by instance ID. |
 | `getAllContextsForSubject(domain, subjectId)` | List all contexts for a subject across all workflows. Uses the GSI. |
 | `getAllContexts(domain)` | List all contexts in a domain across all subjects. Returns contexts annotated with `subjectId`. Uses the GSI. |
+| `findContexts(domain, query)` | `WorkflowMemory.findContexts`: contexts of a domain filtered by `workflowId`, `currentNodeId` and `isCompleted`, annotated with `subjectId`. Queries the GSI for the domain with a filter expression — it reads the whole domain partition of the index, so use it for admin actions (`WorkflowManager.listInstancesOnNode`), not on the event path. No table change needed. |
 
 ## DynamoDBSubscriptionStore
 

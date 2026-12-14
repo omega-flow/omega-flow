@@ -49,8 +49,10 @@ Workflow configuration options.
 ### WorkflowFrequency
 
 ```typescript
+type WorkflowFrequencyType = "one_time" | "every_rematch" | "every_match";
+
 interface WorkflowFrequency {
-  type: "one_time" | "every_rematch";
+  type: WorkflowFrequencyType;
   interval?: number;
 }
 ```
@@ -59,12 +61,13 @@ Controls how often a subject can enter/re-enter a workflow.
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `type` | `"one_time" \| "every_rematch"` | Frequency type |
-| `interval` | `number` | Interval in seconds (for `every_rematch`) |
+| `type` | `WorkflowFrequencyType` | Frequency type |
+| `interval` | `number` | Minimum seconds between two starts (`every_rematch`, `every_match`) |
 
 **Frequency Types:**
 - `one_time` - Subject enters only the first time they meet trigger conditions
-- `every_rematch` - Subject can re-enter at specified intervals
+- `every_rematch` - Subject can re-enter after the previous instance completed, not more often than `interval` (measured from the start of the most recent completed instance)
+- `every_match` - Every matching event starts a new instance, concurrent with active ones; `interval` is measured from the most recent start of any instance
 
 ---
 
@@ -152,7 +155,7 @@ for addressing lives on the envelope (`domain`, `subjectId`, `delivery`) —
 | `type` | `string` | Event type for matching |
 | `domain` | `string` *(optional)* | Explicit envelope routing: the domain (tenant). When both `domain` and `subjectId` are set, they always win over the configured `eventExtractor` |
 | `subjectId` | `string` *(optional)* | Explicit envelope routing: the subject the event is addressed to (e.g. `client:5`). Set by the engine on subscription delivery copies |
-| `delivery` | `EventDelivery` *(optional)* | Present only on subscription delivery copies (engine-authored): the one instance this copy must resume |
+| `delivery` | `EventDelivery` *(optional)* | Present only on engine-authored events — subscription delivery copies and scheduled timeouts: the one instance this event must resume |
 | `data` | `any` | Optional payload data |
 
 ---
@@ -177,6 +180,19 @@ Delivery metadata carried in `event.delivery` on events relayed to a subscriber 
 | `nodeId` | `string` | The parked node that declared the subscription |
 | `sourceSubjectId` | `string` | Subject id the original event was routed to (e.g. `product:456`) |
 
+Scheduled timeouts use the same envelope: a `system:timeout` scheduled by a
+`Wait` / `TriggerOrTimeout` node carries the scheduling `workflowId`,
+`instanceId` and `nodeId`, with `sourceSubjectId` set to the instance's own
+subject. See [Timeouts are addressed](/guide/engine-execution#timeouts-are-addressed).
+
+### TIMEOUT_EVENT_TYPE
+
+```typescript
+const TIMEOUT_EVENT_TYPE = "system:timeout";
+```
+
+Type of the timeout event scheduled by the built-in waiting nodes.
+
 ---
 
 ### Context
@@ -193,6 +209,7 @@ interface Context {
   version?: number;
   triggerEvent?: Event;
   subscriptions?: ContextSubscription[];
+  endReason?: string;
 }
 ```
 
@@ -210,6 +227,7 @@ Execution state for a workflow instance.
 | `version` | `number` | Optimistic-lock version, managed by persistent memory backends |
 | `triggerEvent` | `Event` | The event that started this instance — captured when the start node fires, used e.g. to resolve subscription match templates |
 | `subscriptions` | `ContextSubscription[]` | Active [event subscriptions](/guide/event-subscriptions) held by this instance; managed by the `WorkflowManager` |
+| `endReason` | `string` | Set when the instance was ended without running to its end: `"orphaned"` (its node was deleted) or the host's reason (see [Ending instances](/guide/engine-execution#orphaned-instances-and-ending-instances)) |
 
 ---
 
@@ -250,9 +268,10 @@ Flexible key-value storage for node state.
 ```typescript
 interface WorkflowHistoryItem {
   time: number;
-  type: "started" | "step" | "completed";
+  type: "started" | "step" | "completed" | "ended";
   fromNodeId?: string | null;
   toNodeId?: string | null;
+  reason?: string;
 }
 ```
 
@@ -261,9 +280,46 @@ A record of workflow execution events.
 | Property | Type | Description |
 |----------|------|-------------|
 | `time` | `number` | When this occurred |
-| `type` | `string` | Type of history event |
+| `type` | `string` | Type of history event; `ended` = ended where it stood (orphaned or by the host) |
 | `fromNodeId` | `string \| null` | Source node |
 | `toNodeId` | `string \| null` | Destination node |
+| `reason` | `string` | Why the instance was ended (`ended` only) |
+
+---
+
+### StateFieldDefinition
+
+```typescript
+interface StateFieldDefinition {
+  path: string;                     // path under state.<nodeId>, e.g. "resolvedParams.price"
+  label?: string;                   // display label (defaults to path)
+  labelKey?: string;                // optional translation key for the label
+  type?: StateFieldType;            // "string" | "number" | "boolean" | "object" | "array" | "any"
+}
+```
+
+One field a node type promises to write into its state at runtime — the
+contract behind `{{state.<nodeId>.<path>}}` references. See
+[Dynamic Values](/guide/dynamic-values#declaring-state-fields).
+
+### StateFieldsDeclaration
+
+```typescript
+type StateFieldsDeclaration =
+  | StateFieldDefinition[]
+  | ((node: Node) => StateFieldDefinition[]);
+
+function resolveStateFields(
+  declaration: StateFieldsDeclaration | undefined | null,
+  node: Node
+): StateFieldDefinition[];
+```
+
+How a node type declares its state fields. Accepted by the engine
+(`static stateFields` on a `NodeModel`) and by the editor
+(`NodeTypeDefinition.stateFields`), so a host declares a node's fields once
+in a React-free module. `resolveStateFields` evaluates the function form for
+one node (empty list when missing or when the function throws).
 
 ---
 
@@ -278,10 +334,11 @@ interface NodeTypeDefinition {
   description?: string;
   Icon?: ComponentType<{ size?: number }>;
   defaultData: Record<string, unknown>;
-  sourceHandles: HandleDefinition[];
-  targetHandles: HandleDefinition[];
+  sourceHandles?: HandleDefinition[];
+  targetHandles?: HandleDefinition[];
   ViewComponent: ComponentType<NodeViewProps>;
   DetailComponent: ComponentType<NodeDetailProps>;
+  stateFields?: StateFieldsDeclaration;
 }
 ```
 
@@ -294,10 +351,19 @@ Complete definition of a node type.
 | `description` | `string` | Tooltip/description text |
 | `Icon` | `ComponentType` | Icon component |
 | `defaultData` | `Record` | Initial data for new nodes |
-| `sourceHandles` | `HandleDefinition[]` | Output handles |
+| `sourceHandles` | `HandleDefinition[]` | Output handles. Declared here, not only in the view, so the editor can name the edges leaving each branch |
 | `targetHandles` | `HandleDefinition[]` | Input handles |
 | `ViewComponent` | `ComponentType` | Canvas render component |
 | `DetailComponent` | `ComponentType` | Properties panel component |
+| `stateFields` | `StateFieldsDeclaration` | State fields exposed to the [dynamic value](/guide/dynamic-values) picker; function form derives them from the node's configuration |
+
+---
+
+### StateFieldDefinition
+
+Moved to `@omega-flow/types` — see [StateFieldDefinition](#statefielddefinition-1)
+under Core Types. `@omega-flow/editor` re-exports it (and
+`StateFieldsDeclaration`) unchanged.
 
 ---
 
@@ -307,6 +373,8 @@ Complete definition of a node type.
 interface HandleDefinition {
   id: string;
   label?: string;
+  labelKey?: string;
+  color?: string;
 }
 ```
 
@@ -315,7 +383,9 @@ Definition for a connection handle on a node.
 | Property | Type | Description |
 |----------|------|-------------|
 | `id` | `string` | Handle identifier |
-| `label` | `string` | Display label |
+| `label` | `string` | Branch name. Painted on every edge leaving the handle when the node has more than one output, and always exposed as a hover tooltip and to screen readers |
+| `labelKey` | `string` | Translation key for the name, resolved through the editor's translation function and falling back to `label` |
+| `color` | `string` | Color of the handle dot and of the label on its edges, overriding the node color. Prefer a themeable CSS variable, e.g. `var(--of-handle-positive-color, #2E7D32)` |
 
 ---
 

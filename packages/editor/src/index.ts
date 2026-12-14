@@ -26,6 +26,15 @@ export {
 // Node system
 export { defaultNodeTypes, mergeNodeTypes } from "./nodes";
 export {
+  // Handles (shared by node views and edge labelling)
+  defaultSourceHandles,
+  defaultTargetHandles,
+  conditionSourceHandles,
+  triggerOrTimeoutSourceHandles,
+  resolveHandleLabel,
+  resolveHandleLabels,
+} from "./nodes";
+export {
   // Views
   BaseNodeView,
   TriggerNodeView,
@@ -41,6 +50,13 @@ export {
   ExitNodeDetail,
   WaitNodeDetail,
   TriggerOrTimeoutNodeDetail,
+  // Shared detail sections (for building custom node details)
+  SubscriptionMatchFields,
+} from "./nodes";
+export type {
+  MatchParams,
+  SubscriptionMatchFieldsProps,
+  ConditionNodeDetailProps,
 } from "./nodes";
 
 // Primitives (for building custom node details)
@@ -54,6 +70,9 @@ export {
   DurationField,
   JsonField,
   FieldGroup,
+  DynamicValueField,
+  DynamicValueInput,
+  isDynamicValue,
   ConditionBuilder,
   ConditionBuilderDialog,
   defaultOperators,
@@ -70,6 +89,8 @@ export type {
   OptionsPanelProps,
   ControlPanelProps,
   NodeTypeDefinition,
+  StateFieldDefinition,
+  StateFieldsDeclaration,
   NodeViewProps,
   NodeDetailProps,
   HandleDefinition,
@@ -78,10 +99,18 @@ export type {
 // Types - Node views
 export type { BaseNodeViewProps } from "./nodes/views/BaseNodeView";
 
+// Node name helpers (display names; state references use node ids)
+export { getNodeName, uniqueNodeName } from "./utils/nodeName";
+
+// State field helpers (dynamic value picker)
+export { getStateFields, getStateFieldLabel } from "./utils/stateFields";
+
 // Types - Primitives
 export type {
   FieldProps,
   TextFieldProps,
+  DynamicValueFieldProps,
+  DynamicValueInputProps,
   NumberFieldProps,
   SelectFieldProps,
   SelectOption,
@@ -107,6 +136,7 @@ export {
   TranslationProvider,
   createTranslationFunction,
   defaultTranslations,
+  resolveTranslation,
 } from "./i18n";
 export type {
   TranslationFunction,

@@ -3,6 +3,7 @@ import { type Node, type Event, type Context } from "@omega-flow/types";
 import NodeModel, { type SubscriptionRequest } from "../engine/NodeModel";
 import WaitModel from "./WaitModel";
 import { resolveSubscriptionFromParams } from "./subscriptionMatch";
+import { findScopeReferences } from "../engine/resolutionScope";
 
 /**
  * Node that waits for either a specific event or a timeout, whichever comes first.
@@ -53,23 +54,40 @@ export default class TriggerOrTimeoutModel extends WaitModel {
   }
 
   /**
+   * Decides whether an incoming event is the one this node waits for.
+   *
+   * The default is a plain comparison against `params.event`. Override it in a
+   * subclass to add domain-specific acceptance (see
+   * {@link TriggerModel.matchesTriggerEvent}) — the wait/timeout bookkeeping
+   * below stays untouched, and an event this method rejects is still given a
+   * chance to complete the timeout.
+   *
+   * @param event - The event being processed
+   * @returns True if the event resolves this wait via the `trigger` handle
+   */
+  matchesTriggerEvent(event: Event): boolean {
+    return event.type === this.getData().params.event;
+  }
+
+  /**
    * Processes events, accepting either a matching trigger event or timeout completion.
-   * - If event type matches params.event: Records `resolvedBy: "trigger"` and accepts
-   * - If already waiting and timeout elapsed: Records `resolvedBy: "timeout"` and accepts
+   * - If {@link matchesTriggerEvent} accepts: Records `resolvedBy: "trigger"` and accepts
+   * - If already waiting and its timeout arrived past the deadline
+   *   ({@link WaitModel.resolvesWait}): Records `resolvedBy: "timeout"` and accepts
    * - If not waiting: Starts waiting and returns false
    * @param event - The event being processed
    * @returns True if event matches trigger or timeout completed, false if still waiting
    */
   async acceptEvent(event: Event): Promise<boolean> {
-    const nodeData = this.getData();
     // If event matches trigger, stop waiting and accept
-    if (event.type === nodeData.params.event) {
+    if (this.matchesTriggerEvent(event)) {
       this.stopWaiting(event.time);
       this.updateState({ resolvedBy: "trigger" });
       return true;
     } else if (this.isWaiting()) {
-      // Wait is over, stop waiting and accept only if complete
-      if (this.isWaitComplete(event.time)) {
+      // Timeout reached: resolved only by this node's timeout (see
+      // WaitModel.resolvesWait), not by any event past the deadline
+      if (await this.resolvesWait(event)) {
         this.stopWaiting(event.time);
         this.updateState({ resolvedBy: "timeout" });
         return true;
@@ -91,11 +109,16 @@ export default class TriggerOrTimeoutModel extends WaitModel {
    * @param context - The instance's context, used to resolve the match subject id
    * @returns The subscription to register, or null for none
    */
-  getSubscription(context: Context): SubscriptionRequest | null {
+  async getSubscription(context: Context): Promise<SubscriptionRequest | null> {
+    const params = this.getData().params;
+    // Load lazy host namespaces the match template references (if any).
+    const scope = await this.loadScope(findScopeReferences(params?.match));
     return resolveSubscriptionFromParams(
-      this.getData().params,
+      params,
       context,
-      this.getId()
+      this.getId(),
+      scope,
+      this.services.logger
     );
   }
 

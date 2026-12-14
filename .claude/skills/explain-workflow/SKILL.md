@@ -16,6 +16,7 @@ Flow - A sequence of steps (nodes) that define a process or task. Flow is based 
   - frequency: Defines how often a subject can enter or re-enter a workflow when trigger conditions are met. Options:
     - `one_time`: Subject enters only the first time they meet the trigger conditions. Cannot enter again.
     - `every_rematch`: Subject enters every time they re-match the trigger conditions, but not more than once simultaneously and not often than a defined interval.
+    - `every_match`: Every event that matches the start node starts a new instance, concurrently with the subject's active instances (optional interval counted from the most recent start of any instance).
 - WorkflowModel - A class that represents a Workflow, with methods to access its properties and manage its state.
 - NodeModel - A class that represents a Node in the workflow, with methods to access its properties and connections. Each node implements two key methods:
   - `acceptEvent`: Accepts and processes an event. Returns true if processing is complete and workflow can move to next node, false if node is pending (ex. Wait Node) or is not accepting event at all.
@@ -184,8 +185,8 @@ Workflows have different statuses that represent their current state:
   flow: { ...flow },
   options: {
     frequency: {
-      type: "one_time", // one_time | every_rematch
-      interval: 0 // for every_rematch type, interval in seconds
+      type: "one_time", // one_time | every_rematch | every_match
+      interval: 0 // for every_rematch / every_match, interval in seconds
     }
     // to be defined
   },

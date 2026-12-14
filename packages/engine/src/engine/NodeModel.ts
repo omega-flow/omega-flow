@@ -1,8 +1,21 @@
-import { type Node, type Event, type Context } from "@omega-flow/types";
+import {
+  type Node,
+  type Event,
+  type Context,
+  type StateFieldDefinition,
+  type StateFieldsDeclaration,
+  resolveStateFields,
+} from "@omega-flow/types";
 
 import EdgeModel from "./EdgeModel";
 import { type Connection } from "./Connection";
 import type { NodeServices } from "./NodeServices";
+import {
+  type ResolutionScope,
+  emptyResolutionScope,
+  findScopeReferences,
+} from "./resolutionScope";
+import { resolveValue, resolveDeep } from "../nodes/templateResolver";
 
 /**
  * A node's declaration of interest in events outside its instance's own
@@ -59,6 +72,29 @@ class NodeModel {
     return new this(node);
   }
 
+  /**
+   * Fields this node type writes into its state, i.e. what
+   * `{{state.<nodeId>.<path>}}` references to it can read. Same
+   * {@link StateFieldsDeclaration} the editor's `NodeTypeDefinition.stateFields`
+   * takes: declare it once in a shared, React-free module and set it on both
+   * the model and the editor definition.
+   *
+   * Descriptive only — the engine never validates state writes against it.
+   *
+   * @example
+   * ```typescript
+   * // shared/nodeStateFields.ts
+   * export const fetchOrderStateFields: StateFieldsDeclaration = [
+   *   { path: "order.sum", type: "number", label: "Order total" },
+   * ];
+   * // engine
+   * class FetchOrderModel extends NodeModel {
+   *   static stateFields = fetchOrderStateFields;
+   * }
+   * ```
+   */
+  static stateFields?: StateFieldsDeclaration;
+
   /** The underlying node definition from the workflow */
   node: Node;
 
@@ -70,6 +106,20 @@ class NodeModel {
 
   /** Services available to nodes (scheduler, etc.) */
   services: NodeServices = {};
+
+  /**
+   * Provider of the current resolution scope, set by the WorkflowModel
+   * before each node call. Kept as a provider (not a snapshot) so
+   * `getScope()` always sees fresh node state.
+   */
+  scopeProvider: (() => ResolutionScope) | null = null;
+
+  /**
+   * Loader of lazy scope namespaces (host scope extensions), set by the
+   * WorkflowModel next to {@link scopeProvider}. Use {@link loadScope}
+   * instead of calling it directly.
+   */
+  scopeLoader: ((namespaces: string[]) => Promise<void>) | null = null;
 
   /**
    * Creates a new NodeModel instance.
@@ -100,6 +150,99 @@ class NodeModel {
    */
   getData(): any {
     return this.node.data || {};
+  }
+
+  /**
+   * The state fields this node declares through its model's
+   * {@link NodeModel.stateFields} (function form evaluated for this node).
+   * Empty when the model declares none.
+   */
+  getStateFields(): StateFieldDefinition[] {
+    return resolveStateFields(
+      (this.constructor as typeof NodeModel).stateFields,
+      this.node
+    );
+  }
+
+  /**
+   * Gets the display name of this node (`data.name` set in the editor,
+   * falling back to the node type, then the node id). Display-only — state
+   * references always use the node id (`{{state.<nodeId>.<key>}}`), so
+   * renaming a node never breaks templates.
+   * @returns The node's display name
+   */
+  getName(): string {
+    const name = this.getData().name;
+    if (typeof name === "string" && name.trim() !== "") {
+      return name.trim();
+    }
+    return this.node.type ? String(this.node.type) : this.getId();
+  }
+
+  /**
+   * Returns the current resolution scope (`event`, `trigger`, `state`) for
+   * dynamic values. The scope is provided by the WorkflowModel while an
+   * event is being processed; outside a workflow run (e.g. plain unit tests
+   * of a node) an empty scope is returned.
+   */
+  getScope(): ResolutionScope {
+    return this.scopeProvider ? this.scopeProvider() : emptyResolutionScope();
+  }
+
+  /**
+   * Loads the lazy scope namespaces a node needs (host scope extensions,
+   * e.g. `order` fetched over an API) and returns the fresh scope.
+   *
+   * Lazy namespaces are `undefined` in {@link getScope} until loaded; each
+   * is loaded at most once per event per instance. Engine namespaces
+   * (`event`, `trigger`, `state`) are always present and need no loading.
+   *
+   * @param namespaces - Namespaces to load. When omitted, the namespaces
+   *          referenced by `{{…}}` templates anywhere in this node's `data`
+   *          are loaded. Unknown names are ignored.
+   */
+  async loadScope(namespaces?: Iterable<string>): Promise<ResolutionScope> {
+    if (this.scopeLoader) {
+      const names = namespaces
+        ? [...namespaces]
+        : findScopeReferences(this.getData());
+      if (names.length > 0) {
+        await this.scopeLoader(names);
+      }
+    }
+    return this.getScope();
+  }
+
+  /**
+   * Resolves a single value that may contain `{{path}}` placeholders against
+   * the current scope. A string that is exactly one placeholder keeps the
+   * resolved value's type (`"{{state.fetch.count}}"` → number); embedded
+   * placeholders produce a string. Non-strings pass through unchanged.
+   */
+  resolveValue(value: unknown): unknown {
+    return resolveValue(value, this.getScope());
+  }
+
+  /**
+   * Returns this node's `data.params` with every `{{path}}` placeholder
+   * resolved against the current scope (deep walk through objects/arrays).
+   * The node definition itself is never mutated.
+   *
+   * Lazy host namespaces must be loaded first — see
+   * {@link resolveParamsAsync}, which does both.
+   */
+  resolveParams(): any {
+    return resolveDeep(this.getData().params ?? {}, this.getScope());
+  }
+
+  /**
+   * Like {@link resolveParams}, but first loads the lazy scope namespaces
+   * the params reference (host scope extensions).
+   */
+  async resolveParamsAsync(): Promise<any> {
+    const params = this.getData().params ?? {};
+    const scope = await this.loadScope(findScopeReferences(params));
+    return resolveDeep(params, scope);
   }
 
   /**
@@ -263,12 +406,33 @@ class NodeModel {
    * space. Built-in Trigger / TriggerOrTimeout nodes implement it from their
    * `params.match` configuration.
    *
+   * May be async (the manager awaits it), e.g. to `await this.loadScope()`
+   * when the subscription is built from lazy host namespaces.
+   *
    * @param _context - The instance's context (e.g. to resolve values from
    *          the trigger event captured in `context.triggerEvent`)
    * @returns The subscription to register, or null for none
    */
-  getSubscription(_context: Context): SubscriptionRequest | null {
+  getSubscription(
+    _context: Context
+  ): SubscriptionRequest | null | Promise<SubscriptionRequest | null> {
     return null;
+  }
+
+  /**
+   * Re-schedules the node's own pending timers if they are overdue — called
+   * by `WorkflowManager.rearmOverdueWaits` on the node an instance is parked
+   * on (e.g. after a disabled workflow is re-enabled, when timeouts that
+   * fired meanwhile were dropped). Changes to the node state are persisted.
+   *
+   * The default does nothing. `WaitModel` (and so `TriggerOrTimeout`)
+   * re-schedules its timeout when the deadline has passed.
+   *
+   * @param _event - Synthetic event carrying the current time and routing
+   * @returns True if something was re-scheduled
+   */
+  async rearmTimers(_event: Event): Promise<boolean> {
+    return false;
   }
 
   /**

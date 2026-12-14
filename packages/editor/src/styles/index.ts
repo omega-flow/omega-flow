@@ -35,6 +35,8 @@ export const themeVars = {
     statusError: "var(--of-color-status-error, #DC2626)",
     statusErrorBg: "var(--of-color-status-error-bg, #FEE2E2)",
     statusWarning: "var(--of-color-status-warning, #FF9800)",
+    accent: "var(--of-color-accent, #7C3AED)",
+    accentBg: "var(--of-color-accent-bg, #EDE9FE)",
   },
 
   // Node colors
@@ -48,6 +50,20 @@ export const themeVars = {
     bg: "var(--of-node-bg, #fff)",
     contentColor: "var(--of-node-content-color, #666)",
     shadow: "var(--of-node-shadow, 0 2px 4px rgba(0, 0, 0, 0.1))",
+  },
+
+  // Node handles (connection points)
+  handle: {
+    size: "var(--of-handle-size, 10px)",
+    positive: "var(--of-handle-positive-color, #2E7D32)",
+    negative: "var(--of-handle-negative-color, #C62828)",
+  },
+
+  // Branch names painted on edges
+  edgeLabel: {
+    size: "var(--of-edge-label-size, 11px)",
+    color: "var(--of-edge-label-color, #374151)",
+    bg: "var(--of-edge-label-bg, #fff)",
   },
 
   // Spacing
@@ -101,6 +117,10 @@ export const themeVars = {
     padding: "var(--of-panel-padding, 12px)",
     titleColor: "var(--of-panel-title-color, #374151)",
     titleSize: "var(--of-panel-title-size, 12px)",
+  },
+
+  popover: {
+    zIndex: "var(--of-popover-z-index, 10100)",
   },
 
   field: {

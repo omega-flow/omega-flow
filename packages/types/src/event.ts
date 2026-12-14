@@ -29,6 +29,13 @@ export interface Event {
 }
 
 /**
+ * Type of the engine-authored event a `Wait` / `TriggerOrTimeout` node
+ * schedules for its deadline. Since 0.4.0 it carries `delivery` addressing
+ * (the instance and node that scheduled it) and resumes only that instance.
+ */
+export const TIMEOUT_EVENT_TYPE = "system:timeout";
+
+/**
  * Delivery metadata carried in `event.delivery` on events relayed to a
  * subscriber via an event subscription (cross-subject resume).
  *
@@ -36,6 +43,10 @@ export interface Event {
  * specific workflow instance: `WorkflowManager.processEvent` recognizes it
  * and resumes exactly that instance (targeted `deliverEvent`) instead of
  * running normal routing, which could start unrelated instances.
+ *
+ * The same envelope addresses scheduled timeouts (`TIMEOUT_EVENT_TYPE`) to
+ * the instance and node that scheduled them; there `sourceSubjectId` is the
+ * instance's own subject.
  */
 export interface EventDelivery {
   /** Workflow the subscribing instance belongs to */

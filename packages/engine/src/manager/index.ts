@@ -5,9 +5,16 @@ export {
   type NodeModelRegistry,
   type ProcessEventResult,
   type ScheduledDelivery,
+  type InstanceRef,
+  type EndInstanceOptions,
 } from "./WorkflowManager";
 export { type WorkflowStore } from "./WorkflowStore";
-export { type WorkflowMemory } from "./WorkflowMemory";
+export {
+  type WorkflowMemory,
+  type ContextQuery,
+  type SubjectContext,
+  matchesContextQuery,
+} from "./WorkflowMemory";
 export { type WorkflowScheduler } from "./WorkflowScheduler";
 export {
   SUBSCRIPTION_WILDCARD,

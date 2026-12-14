@@ -1,6 +1,8 @@
 import type { Context } from "@omega-flow/types";
 
+import type { ResolutionScope } from "../engine/resolutionScope";
 import type { SubscriptionRequest } from "../engine/NodeModel";
+import { type Logger, defaultLogger } from "../engine/Logger";
 import { SUBSCRIPTION_WILDCARD } from "../manager/SubscriptionStore";
 import { resolveTemplate } from "./templateResolver";
 
@@ -18,10 +20,12 @@ const TTL_MARGIN_SECONDS = 24 * 60 * 60; // 1 day
 export interface MatchParams {
   /**
    * Template resolving to the subject id of the source event to wait for,
-   * e.g. `product:{{trigger.payload.products[0].product_id}}`. Placeholders
-   * are resolved against the instance context at park time (`trigger` is the
-   * data of the event that started the instance). Omit for a wildcard
-   * subscription (any event of that type in the domain).
+   * e.g. `product:{{trigger.payload.products[0].product_id}}` or
+   * `product:{{state.<nodeId>.resolvedParams.productId}}`. Placeholders are
+   * resolved at park time: `trigger` is the data of the event that started
+   * the instance, `state` is the saved state of the workflow's nodes (keyed
+   * by node id), and host scope-extension namespaces are available too.
+   * Omit for a wildcard subscription (any event of that type in the domain).
    */
   subjectId?: string;
 }
@@ -39,11 +43,19 @@ export interface MatchParams {
  * cannot be resolved from the context; in the latter case a warning is logged and
  * no subscription is registered, so the instance can only resume via its
  * own subject's events (e.g. the node's timeout).
+ *
+ * @param scope - The node's resolution scope (`trigger`, `state`, host
+ *          namespaces …). When omitted, `trigger` falls back to
+ *          `context.triggerEvent` and nothing else resolves.
+ * @param logger - Where the unresolved-template warning goes. Built-in nodes
+ *          pass `this.services.logger`; falls back to the default logger.
  */
 export function resolveSubscriptionFromParams(
   params: { event?: string; duration?: number; match?: MatchParams } | undefined,
   context: Context,
-  nodeId: string
+  nodeId: string,
+  scope?: ResolutionScope,
+  logger: Logger = defaultLogger
 ): SubscriptionRequest | null {
   const match = params?.match;
   const eventType = params?.event;
@@ -53,14 +65,18 @@ export function resolveSubscriptionFromParams(
 
   let matchSubjectId: string = SUBSCRIPTION_WILDCARD;
   if (match.subjectId != null && match.subjectId !== "") {
-    const resolved = resolveTemplate(String(match.subjectId), {
-      trigger: context.triggerEvent?.data ?? {},
-    });
+    const resolved = resolveTemplate(
+      String(match.subjectId),
+      scope ?? { trigger: context.triggerEvent?.data ?? {}, state: {} }
+    );
     if (resolved === undefined || resolved === "") {
-      console.warn(
-        `Node ${nodeId}: could not resolve subscription match subject id ` +
-          `"${match.subjectId}" from the instance context — no subscription registered`
-      );
+      logger.warn("subscription.unresolved", {
+        workflowId: context.workflowId,
+        instanceId: context.instanceId,
+        nodeId,
+        eventType,
+        subjectIdTemplate: match.subjectId,
+      });
       return null;
     }
     matchSubjectId = resolved;

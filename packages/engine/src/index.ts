@@ -8,11 +8,43 @@ export { defaultNodeModels };
 
 // Engine types
 export type { Connection } from "./engine/Connection";
-export type { NodeServices } from "./engine/NodeServices";
+export type {
+  NodeServices,
+  NodeServicesExtension,
+  NodeServicesContext,
+  NodeInstanceInfo,
+  ReservedNodeServiceKey,
+} from "./engine/NodeServices";
 export type { SubscriptionRequest } from "./engine/NodeModel";
+export { type Logger, defaultLogger } from "./engine/Logger";
+
+// Dynamic value resolution
+export {
+  type ResolutionScope,
+  ENGINE_SCOPE_NAMESPACES,
+  buildResolutionScope,
+  emptyResolutionScope,
+  findScopeReferences,
+  scopeNamespaceOf,
+} from "./engine/resolutionScope";
+export type {
+  ScopeExtensions,
+  ScopeNamespaceLoader,
+  ScopeLoaderContext,
+} from "./engine/scopeExtensions";
+export type { WorkflowModelOptions } from "./engine/WorkflowModel";
 
 // Node helpers
-export { resolveTemplate } from "./nodes/templateResolver";
+export {
+  resolveTemplate,
+  resolveValue,
+  resolveDeep,
+  resolvePath,
+} from "./nodes/templateResolver";
+export {
+  evaluateConditions,
+  findConditionScopeReferences,
+} from "./nodes/conditionEvaluator";
 
 // Export manager components
 export {
@@ -24,6 +56,11 @@ export {
   type ScheduledDelivery,
   type WorkflowStore,
   type WorkflowMemory,
+  type ContextQuery,
+  type SubjectContext,
+  matchesContextQuery,
+  type InstanceRef,
+  type EndInstanceOptions,
   type WorkflowScheduler,
   type Subscription,
   type SubscriptionRef,

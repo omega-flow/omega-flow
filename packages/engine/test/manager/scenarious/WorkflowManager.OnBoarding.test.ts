@@ -26,6 +26,10 @@ import { WorkflowBuilder } from "../../helpers/WorkflowBuilder";
  *           -> Wait (3 days)
  *             -> Action (Send Feedback Request)
  *               -> Exit
+ *
+ * The tests drive time with hand-made, unaddressed `system:timeout` events
+ * (the pre-0.4.0 timeout shape, still honoured by a pending Wait past its
+ * deadline). Other events past the deadline no longer resolve a Wait.
  */
 describe("WorkflowManager OnBoarding Campaign", () => {
   let manager: WorkflowManager;
@@ -136,7 +140,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Send a timeout event before wait duration (e.g., 12 hours later, not 1 day)
       const earlyTimeoutEvent: Event = {
         id: "e2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY / 2, // Only half a day
         data: { userId: "user-1" },
       };
@@ -166,7 +170,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Send a timeout event after wait duration (1 day + 1 second)
       const timeoutEvent: Event = {
         id: "e2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       };
@@ -204,7 +208,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Step 2: Timeout after 1 day - should move to wait-2
       const timeout1: Event = {
         id: "e2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       };
@@ -220,7 +224,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Step 3: Timeout after 3 more days - should complete
       const timeout2: Event = {
         id: "e3",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + THREE_DAYS + 2000,
         data: { userId: "user-1" },
       };
@@ -306,7 +310,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Send timeout for user-1 after 1 day (user-1 should advance)
       await manager.processEvent({
         id: "t1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       });
@@ -314,7 +318,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Send timeout for user-2 at the same absolute time (user-2 should NOT advance yet)
       await manager.processEvent({
         id: "t2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-2" },
       });
@@ -368,13 +372,13 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Complete user 1's journey
       await manager.processEvent({
         id: "t1-1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       });
       await manager.processEvent({
         id: "t1-2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + THREE_DAYS + 2000,
         data: { userId: "user-1" },
       });
@@ -382,13 +386,13 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Complete user 2's journey (with their own timing)
       await manager.processEvent({
         id: "t2-1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + sixHours + ONE_DAY + 1000,
         data: { userId: "user-2" },
       });
       await manager.processEvent({
         id: "t2-2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + sixHours + ONE_DAY + THREE_DAYS + 2000,
         data: { userId: "user-2" },
       });
@@ -423,13 +427,13 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       });
       await manager.processEvent({
         id: "t1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       });
       await manager.processEvent({
         id: "t2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + THREE_DAYS + 2000,
         data: { userId: "user-1" },
       });
@@ -596,7 +600,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Send timeout event exactly at the boundary (1 day exactly)
       await manager.processEvent({
         id: "t1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY,
         data: { userId: "user-1" },
       });
@@ -660,7 +664,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Complete first wait
       await manager.processEvent({
         id: "t1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       });
@@ -675,7 +679,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       // Complete second wait
       await manager.processEvent({
         id: "t2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + THREE_DAYS + 2000,
         data: { userId: "user-1" },
       });
@@ -702,13 +706,13 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       });
       await manager.processEvent({
         id: "t1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       });
       await manager.processEvent({
         id: "t2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + THREE_DAYS + 2000,
         data: { userId: "user-1" },
       });
@@ -768,7 +772,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       for (let i = 1; i <= userCount; i++) {
         await manager.processEvent({
           id: `e-t1-${i}`,
-          type: "timeout",
+          type: "system:timeout",
           time: startTime + i * 1000 + ONE_DAY + 1000,
           data: { userId: `user-${i}` },
         });
@@ -788,7 +792,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       for (let i = 1; i <= userCount; i++) {
         await manager.processEvent({
           id: `e-t2-${i}`,
-          type: "timeout",
+          type: "system:timeout",
           time: startTime + i * 1000 + ONE_DAY + THREE_DAYS + 2000,
           data: { userId: `user-${i}` },
         });
@@ -818,13 +822,13 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       });
       await manager.processEvent({
         id: "t1-1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + 1000,
         data: { userId: "user-1" },
       });
       await manager.processEvent({
         id: "t1-2",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + ONE_DAY + THREE_DAYS + 2000,
         data: { userId: "user-1" },
       });
@@ -838,7 +842,7 @@ describe("WorkflowManager OnBoarding Campaign", () => {
       });
       await manager.processEvent({
         id: "t2-1",
-        type: "timeout",
+        type: "system:timeout",
         time: startTime + 2 * ONE_DAY + oneHour + 1000,
         data: { userId: "user-2" },
       });

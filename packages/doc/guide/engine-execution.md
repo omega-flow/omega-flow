@@ -80,7 +80,7 @@ await manager.processEvent(event);
 - Routing events to appropriate workflow instances
 - Starting new workflow instances based on trigger matching
 - Resuming existing workflow instances with new events
-- Enforcing frequency rules (one_time, every_rematch)
+- Enforcing frequency rules (one_time, every_rematch, every_match)
 - Persisting workflow state via WorkflowMemory
 
 ### Configuration
@@ -105,6 +105,16 @@ interface WorkflowManagerConfig {
 
   // Fallback routing for events without explicit envelope routing
   eventExtractor?: (event: Event) => [domain: string, subjectId: string];
+
+  // Where the engine writes its lifecycle output. A function resolves a
+  // logger per event -> see Logging below.
+  logger?: Logger | ((event: Event) => Logger);
+
+  // Extra services merged into every node's `this.services`
+  // -> see Custom Nodes / Host-provided services.
+  nodeServices?:
+    | NodeServicesExtension
+    | ((context: NodeServicesContext) => NodeServicesExtension);
 }
 ```
 
@@ -186,6 +196,51 @@ makes redelivery idempotent.
 See the [Event Subscriptions guide](/guide/event-subscriptions) for the full
 event flow and failure modes.
 
+### Timeouts are addressed
+
+`Wait` and `TriggerOrTimeout` schedule a `system:timeout` event
+(`TIMEOUT_EVENT_TYPE` in `@omega-flow/types`) for their deadline. Since 0.4.0
+it carries the same `delivery` envelope as a subscription delivery copy —
+`workflowId`, `instanceId` and the `nodeId` that scheduled it — plus the
+instance's `domain` / `subjectId`. When it fires, `processEvent` takes the
+targeted path above: only that instance is resumed, and the timeout is dropped
+(`delivery.dropped`, e.g. `reason: "node_advanced"`) if the instance has
+completed or left the node in the meantime. Other instances of the same
+subject — other workflows, or concurrent `every_match` instances — never see
+it, and a timeout never starts a workflow.
+
+A pending wait is resolved **by its timeout**, not by whatever event of the
+subject arrives after the deadline:
+
+| Event offered to a pending wait | Before the deadline | After the deadline |
+| --- | --- | --- |
+| Its own addressed `system:timeout` | stays pending (stale timeout of an earlier visit) | resolves the wait (`TriggerOrTimeout`: `timeout` handle) |
+| Unaddressed `system:timeout` (scheduled before 0.4.0, or host-authored) | stays pending | resolves the wait, as before |
+| Any other event (`TriggerOrTimeout`: one that is not its trigger) | stays pending | stays pending; the timeout is overdue, so the node **re-schedules it** with delay 0 (`wait.timeout.rearmed`, at most once a minute) |
+
+The re-arm covers timeouts that were lost, late, or dropped because the
+workflow was disabled when they fired: the next event of the subject brings
+the instance back on its own timeout instead of feeding an unrelated event to
+the following nodes. Without a configured scheduler (a `WorkflowModel` driven
+directly, e.g. in unit tests) there is no timeout to wait for, and the first
+event past the deadline still resolves the wait.
+
+**Re-enabling a disabled workflow.** While a workflow is disabled
+(`options.enabled === false`) its instances are frozen and timeouts that fire
+meanwhile are dropped (`delivery.dropped`, `reason: "workflow_disabled"`).
+After enabling it again, call `manager.rearmOverdueWaits(domain, workflowId)`:
+every active instance parked on a wait whose deadline has passed gets its
+timeout re-scheduled with delay 0 and resumes right away; waits still within
+their deadline keep their original timeout. Without the call, such an
+instance only resumes on the next event of its subject (re-arm above).
+
+**Upgrading with timeouts already scheduled.** Timeouts scheduled by an
+older version carry no `delivery`. They still route the old way — to every
+active instance of the subject — and a pending wait past its deadline still
+accepts them, so in-flight waits complete normally. They no longer start new
+instances. No migration is needed; the last of them drain within the longest
+configured wait duration.
+
 ## Using WorkflowModel Directly
 
 For simpler use cases or testing, you can use `WorkflowModel` directly:
@@ -260,8 +315,20 @@ interface WorkflowMemory {
   getContexts(domain: string, workflowId: string, subjectId: string): Promise<Context[]>;
   saveContext(domain: string, workflowId: string, subjectId: string, context: Context): Promise<void>;
   deleteContext(domain: string, workflowId: string, subjectId: string, instanceId: string): Promise<void>;
+  // Optional: needed by listInstancesOnNode / endInstancesOnNode
+  findContexts?(domain: string, query: ContextQuery): Promise<Array<Context & { subjectId: string }>>;
+}
+
+interface ContextQuery {
+  workflowId?: string;
+  currentNodeId?: string;
+  isCompleted?: boolean;
 }
 ```
+
+`findContexts` is not on the event path, so a backend may implement it with a
+secondary index or a filtered scan; `matchesContextQuery(context, query)` is
+exported for in-process filtering.
 
 ### WorkflowScheduler
 
@@ -382,6 +449,26 @@ Ideal for:
 - Periodic notifications
 - Recurring workflows
 
+### Every Match
+
+```typescript
+options: {
+  frequency: {
+    type: "every_match",
+    interval: 60  // Optional, seconds
+  }
+}
+```
+
+A new instance starts for every event the start node accepts, concurrently
+with active instances. For each workflow the Manager first resumes the active
+instances with the event, then offers it to the start node — so one event can
+both move instance A and start instance B. The optional `interval` is counted
+from the most recent start of any instance.
+
+Ideal for:
+- Per-order or per-ticket flows where one Subject has several in flight
+
 ## Context Structure
 
 The `Context` object contains all execution state:
@@ -411,6 +498,105 @@ interface WorkflowHistoryItem {
 }
 ```
 
+## Orphaned instances and ending instances
+
+An instance parks on a node; if that node is later deleted from the workflow,
+the instance has nowhere to resume. When such an instance is offered an event
+(normal routing, a subscription delivery or its timeout), the manager **ends
+it** instead of failing: the context is marked completed where it stands with
+`endReason: "orphaned"` and an `ended` history item, its subscriptions are
+removed, and `instance.orphaned` is logged (warn). The context is kept, so
+`one_time` and interval rules still count it.
+
+To handle this before it happens — e.g. warn an editor user that instances
+wait on the node they are deleting — the host lists and ends them explicitly:
+
+```typescript
+const waiting = await manager.listInstancesOnNode(domain, workflowId, nodeId);
+// "3 instances wait in this node" -> user confirms "delete and end them"
+await manager.endInstancesOnNode(domain, workflowId, nodeId, {
+  reason: "node_deleted",
+});
+// then save the workflow without the node
+```
+
+Ended instances run nothing further: no node downstream of the parked one is
+executed. Both calls need a `WorkflowMemory` that implements `findContexts`
+(the in-memory and DynamoDB memories do).
+
+## Logging
+
+The engine writes lifecycle output through a small `Logger` interface:
+
+```typescript
+interface Logger {
+  debug(event: string, meta?: Record<string, unknown>): void;
+  info(event: string, meta?: Record<string, unknown>): void;
+  warn(event: string, meta?: Record<string, unknown>): void;
+  error(event: string, meta?: Record<string, unknown>): void;
+}
+```
+
+The first argument is a short, stable event name — not prose — so hosts can
+filter and aggregate on it:
+
+| Event | Level | Emitted when |
+| --- | --- | --- |
+| `instance.started` | info | The start node fired and an instance was created |
+| `instance.step` | info | The instance moved from one node to the next |
+| `instance.completed` | info | The instance reached the end of the graph |
+| `instance.skipped` | debug | The workflow is disabled, or frequency blocked a new instance |
+| `instance.orphaned` | warn | An instance was offered an event while parked on a deleted node; it is ended |
+| `instance.ended` | info | An instance was ended where it stood (`meta.reason`: `orphaned` or the host's reason) |
+| `instance.rearm_failed` | warn | `rearmOverdueWaits` could not re-schedule one instance's timers |
+| `instance.end_failed` | warn | `endInstancesOnNode` / `endInstance` could not save an ended context |
+| `instance.error` | error | A node threw while starting, resuming or on delivery |
+| `workflow.error` | error | One workflow failed; the manager continued with the others |
+| `subscription.registered` | info | An instance parked on a node that declared a subscription |
+| `subscription.removed` | info | The instance advanced and the subscription was dropped |
+| `subscription.cleanup_failed` | warn | Removing an ended instance's subscriptions failed (they expire by TTL) |
+| `subscription.matched` | info | An event matched a subscription and a delivery was scheduled |
+| `subscription.unresolved` | warn | A `match.subjectId` template could not be resolved |
+| `delivery.delivered` | info | A delivery copy reached its target instance |
+| `delivery.dropped` | warn | A delivery or addressed timeout was discarded (see `meta.reason`) |
+| `wait.timeout.rearmed` | info | A pending wait found its timeout overdue and re-scheduled it |
+
+Every line carries the correlation ids it has available: `domain`, `subjectId`,
+`workflowId`, `instanceId`, plus `eventId` / `eventType` and `nodeId` where
+known. The trigger event payload is deliberately never included.
+
+### Configuring a logger
+
+```typescript
+const manager = new WorkflowManager({
+  // ...
+  logger: {
+    debug: (event, meta) => log.debug({ evt: event, ...meta }),
+    info: (event, meta) => log.info({ evt: event, ...meta }),
+    warn: (event, meta) => log.warn({ evt: event, ...meta }),
+    error: (event, meta) => log.error({ evt: event, ...meta }),
+  },
+});
+```
+
+A long-lived manager serving many tenants usually wants the correlation fields
+attached before the engine logs anything. Pass a function and return a child
+logger per event:
+
+```typescript
+const manager = new WorkflowManager({
+  // ...
+  logger: (event) =>
+    baseLogger.child({ shop: event.data.storeId, traceId: event.id }),
+});
+```
+
+::: tip
+Without a `logger`, the engine uses `defaultLogger`: silent at debug and info
+level, warnings and errors on the console. That matches how the engine behaved
+before loggers were configurable, so adding one is purely additive.
+:::
+
 ## Error Handling
 
 The engine handles errors gracefully:
@@ -418,7 +604,8 @@ The engine handles errors gracefully:
 ```typescript
 // Individual workflow errors don't stop other workflows
 await manager.processEvent(event);
-// Errors are logged, processing continues for other workflows
+// The failure is logged as `workflow.error` and processing continues
+// for the other workflows of that subject.
 
 // For direct WorkflowModel use, wrap in try-catch
 try {
@@ -428,6 +615,16 @@ try {
   // Handle error (retry, alert, etc.)
 }
 ```
+
+::: warning A node that throws loses the run's progress
+When `acceptEvent` throws, the manager logs `instance.error` and re-throws
+before the context is persisted — so every step the instance took during that
+run is discarded, not just the failing one.
+
+Nodes that call out to the outside world should therefore handle their own
+failures (retry, then record the outcome in node state and continue, or route
+to an error branch) rather than letting the error escape.
+:::
 
 ## Testing Workflows
 

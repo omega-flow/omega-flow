@@ -20,6 +20,14 @@ import {
   TriggerOrTimeoutNodeDetail,
 } from "./details";
 
+// Handles
+import {
+  conditionSourceHandles,
+  defaultSourceHandles,
+  defaultTargetHandles,
+  triggerOrTimeoutSourceHandles,
+} from "./handles";
+
 // Icons
 import {
   TriggerIcon,
@@ -43,6 +51,8 @@ export const defaultNodeTypes: NodeTypeDefinition[] = [
     descriptionKey: "nodeTypes.trigger.description",
     Icon: TriggerIcon,
     defaultData: { params: { event: "" } },
+    sourceHandles: defaultSourceHandles,
+    targetHandles: [],
     ViewComponent: TriggerNodeView,
     DetailComponent: TriggerNodeDetail,
   },
@@ -54,8 +64,21 @@ export const defaultNodeTypes: NodeTypeDefinition[] = [
     descriptionKey: "nodeTypes.action.description",
     Icon: ActionIcon,
     defaultData: { action: "", params: {} },
+    sourceHandles: defaultSourceHandles,
+    targetHandles: defaultTargetHandles,
     ViewComponent: ActionNodeView,
     DetailComponent: ActionNodeDetail,
+    // The engine's ActionModel saves resolved params to state as
+    // resolvedParams — one field per configured param key
+    stateFields: (node) => {
+      const params = (node.data as { params?: unknown } | undefined)?.params;
+      if (!params || typeof params !== "object" || Array.isArray(params)) {
+        return [];
+      }
+      return Object.keys(params).map((key) => ({
+        path: `resolvedParams.${key}`,
+      }));
+    },
   },
   {
     type: "Condition",
@@ -65,8 +88,11 @@ export const defaultNodeTypes: NodeTypeDefinition[] = [
     descriptionKey: "nodeTypes.condition.description",
     Icon: ConditionIcon,
     defaultData: { conditions: { all: [] } },
+    sourceHandles: conditionSourceHandles,
+    targetHandles: defaultTargetHandles,
     ViewComponent: ConditionNodeView,
     DetailComponent: ConditionNodeDetail,
+    stateFields: [{ path: "conditionResult", type: "boolean" }],
   },
   {
     type: "Wait",
@@ -76,8 +102,14 @@ export const defaultNodeTypes: NodeTypeDefinition[] = [
     descriptionKey: "nodeTypes.wait.description",
     Icon: WaitIcon,
     defaultData: { params: { duration: 60000 } },
+    sourceHandles: defaultSourceHandles,
+    targetHandles: defaultTargetHandles,
     ViewComponent: WaitNodeView,
     DetailComponent: WaitNodeDetail,
+    stateFields: [
+      { path: "waitStartsAt", type: "number" },
+      { path: "waitEndsAt", type: "number" },
+    ],
   },
   {
     type: "TriggerOrTimeout",
@@ -87,8 +119,12 @@ export const defaultNodeTypes: NodeTypeDefinition[] = [
     descriptionKey: "nodeTypes.triggerOrTimeout.description",
     Icon: TriggerOrTimeoutIcon,
     defaultData: { params: { event: "", duration: 60000 } },
+    sourceHandles: triggerOrTimeoutSourceHandles,
+    targetHandles: defaultTargetHandles,
     ViewComponent: TriggerOrTimeoutNodeView,
     DetailComponent: TriggerOrTimeoutNodeDetail,
+    // "trigger" or "timeout", depending on how the wait resolved
+    stateFields: [{ path: "resolvedBy", type: "string" }],
   },
   {
     type: "Exit",
@@ -98,6 +134,8 @@ export const defaultNodeTypes: NodeTypeDefinition[] = [
     descriptionKey: "nodeTypes.exit.description",
     Icon: ExitIcon,
     defaultData: {},
+    sourceHandles: [],
+    targetHandles: defaultTargetHandles,
     ViewComponent: ExitNodeView,
     DetailComponent: ExitNodeDetail,
   },
@@ -131,6 +169,9 @@ export function mergeNodeTypes(
   }
   return [...map.values()];
 }
+
+// Re-export handles
+export * from "./handles";
 
 // Re-export types
 export * from "./types";

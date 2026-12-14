@@ -1,5 +1,10 @@
 import type { Context } from "@omega-flow/types";
-import type { WorkflowMemory } from "../WorkflowMemory";
+import {
+  type ContextQuery,
+  type SubjectContext,
+  type WorkflowMemory,
+  matchesContextQuery,
+} from "../WorkflowMemory";
 
 /**
  * In-memory implementation of WorkflowMemory.
@@ -124,6 +129,36 @@ export class InMemoryWorkflowMemory implements WorkflowMemory {
     if (domainContexts.size === 0) {
       this.contexts.delete(domain);
     }
+  }
+
+  /**
+   * Find contexts across all subjects of a domain.
+   * @param domain - The domain identifier
+   * @param query - Filter by workflow, current node and completion
+   * @returns Matching contexts annotated with their subjectId
+   */
+  async findContexts(
+    domain: string,
+    query: ContextQuery
+  ): Promise<SubjectContext[]> {
+    const result: SubjectContext[] = [];
+    const domainContexts = this.contexts.get(domain);
+    if (!domainContexts) {
+      return result;
+    }
+    for (const [workflowId, workflowContexts] of domainContexts) {
+      if (query.workflowId !== undefined && workflowId !== query.workflowId) {
+        continue;
+      }
+      for (const [subjectId, subjectContexts] of workflowContexts) {
+        for (const context of subjectContexts.values()) {
+          if (matchesContextQuery(context, query)) {
+            result.push({ ...context, subjectId });
+          }
+        }
+      }
+    }
+    return result;
   }
 
   /**

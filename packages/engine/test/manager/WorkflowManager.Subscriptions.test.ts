@@ -637,7 +637,8 @@ describe("WorkflowManager - Event subscriptions", () => {
       await manager.processEvent(orderCreateEvent);
       expect(subscriptionStore.getAll()).toHaveLength(1);
 
-      // Any event on the instance's own subject after the timeout resolves the wait
+      // An unaddressed (pre-0.4.0 / host-authored) system:timeout past the
+      // deadline still resolves the wait
       await manager.processEvent({
         id: "evt-late",
         type: "system:timeout",

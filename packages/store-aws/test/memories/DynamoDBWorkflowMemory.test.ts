@@ -340,4 +340,76 @@ describe("DynamoDBWorkflowMemory", () => {
       expect(result).toEqual([]);
     });
   });
+
+  describe("findContexts", () => {
+    const item = (subjectId: string, data: Partial<Context>) => ({
+      contextKey: `acme#wf-1#${subjectId}`,
+      instanceId: data.instanceId ?? "inst-1",
+      domain: "acme",
+      subjectId,
+      data: { ...sampleContext, ...data },
+      isCompleted: Boolean(data.isCompleted),
+      startedAt: 1000,
+      updatedAt: 1000,
+    });
+
+    it("queries the GSI for the domain with a filter for workflow, node and status", async () => {
+      ddbMock.on(QueryCommand).resolves({
+        Items: [item("user-1", { currentNodeId: "node-1" })],
+      });
+
+      const result = await memory.findContexts("acme", {
+        workflowId: "wf-1",
+        currentNodeId: "node-1",
+        isCompleted: false,
+      });
+
+      expect(result).toEqual([{ ...sampleContext, subjectId: "user-1" }]);
+      expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input).toEqual({
+        TableName: TABLE,
+        IndexName: "domain-subjectId-index",
+        KeyConditionExpression: "#domain = :domain",
+        FilterExpression:
+          "begins_with(contextKey, :workflowPrefix) AND isCompleted = :isCompleted AND #data.#currentNodeId = :currentNodeId",
+        ExpressionAttributeNames: {
+          "#domain": "domain",
+          "#data": "data",
+          "#currentNodeId": "currentNodeId",
+        },
+        ExpressionAttributeValues: {
+          ":domain": "acme",
+          ":workflowPrefix": "acme#wf-1#",
+          ":isCompleted": false,
+          ":currentNodeId": "node-1",
+        },
+        ExclusiveStartKey: undefined,
+      });
+    });
+
+    it("omits the filter for an empty query and pages through results", async () => {
+      ddbMock
+        .on(QueryCommand)
+        .resolvesOnce({ Items: [item("user-1", {})], LastEvaluatedKey: { k: 1 } })
+        .resolvesOnce({ Items: [item("user-2", { instanceId: "inst-2" })] });
+
+      const result = await memory.findContexts("acme", {});
+
+      expect(result.map((c) => c.subjectId)).toEqual(["user-1", "user-2"]);
+      const calls = ddbMock.commandCalls(QueryCommand);
+      expect(calls).toHaveLength(2);
+      expect(calls[0].args[0].input.FilterExpression).toBeUndefined();
+      expect(calls[1].args[0].input.ExclusiveStartKey).toEqual({ k: 1 });
+    });
+
+    it("re-checks items in process", async () => {
+      ddbMock.on(QueryCommand).resolves({
+        Items: [
+          item("user-1", { currentNodeId: "node-1" }),
+          item("user-2", { currentNodeId: "node-2", instanceId: "inst-2" }),
+        ],
+      });
+      const result = await memory.findContexts("acme", { currentNodeId: "node-1" });
+      expect(result.map((c) => c.subjectId)).toEqual(["user-1"]);
+    });
+  });
 });

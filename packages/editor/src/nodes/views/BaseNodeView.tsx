@@ -1,5 +1,10 @@
 import React from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import {
+  Handle,
+  Position,
+  useNodeConnections,
+  type NodeProps,
+} from "@xyflow/react";
 import type { HandleDefinition } from "../types";
 
 export interface BaseNodeViewProps {
@@ -39,16 +44,74 @@ const contentStyle: React.CSSProperties = {
 };
 
 const handleStyle: React.CSSProperties = {
-  width: "10px",
-  height: "10px",
+  width: "var(--of-handle-size, 10px)",
+  height: "var(--of-handle-size, 10px)",
   borderRadius: "50%",
 };
+
+/** Handles are spread evenly across the edge they sit on. */
+function handleOffset(index: number, total: number): string {
+  return `${((index + 1) / (total + 1)) * 100}%`;
+}
+
+const pendingLabelStyle: React.CSSProperties = {
+  position: "absolute",
+  top: "calc(100% + var(--of-handle-size, 10px) / 2 + 3px)",
+  transform: "translateX(-50%)",
+  padding: "0 4px",
+  borderRadius: "4px",
+  backgroundColor: "var(--of-edge-label-bg, #fff)",
+  fontSize: "var(--of-edge-label-size, 11px)",
+  fontWeight: "var(--of-font-weight-medium, 500)" as React.CSSProperties["fontWeight"],
+  lineHeight: 1.4,
+  whiteSpace: "nowrap",
+  pointerEvents: "none",
+};
+
+/**
+ * Names the outputs of a branching node that are not connected yet, below
+ * their dots, so the user can tell "True" from "False" before dragging a
+ * connection. Once a branch is connected its name moves onto the edge
+ * (see useEdges), so a finished fork shows each name exactly once.
+ */
+function PendingBranchLabels({
+  handles,
+  color,
+}: {
+  handles: HandleDefinition[];
+  color: string;
+}) {
+  const connections = useNodeConnections({ handleType: "source" });
+  const connected = new Set(connections.map((c) => c.sourceHandle ?? null));
+  return (
+    <>
+      {handles.map((handle, index) =>
+        handle.label && !connected.has(handle.id) ? (
+          <span
+            key={handle.id}
+            data-pending-branch-label={handle.id}
+            aria-hidden="true"
+            style={{
+              ...pendingLabelStyle,
+              left: handleOffset(index, handles.length),
+              color: handle.color ?? color,
+            }}
+          >
+            {handle.label}
+          </span>
+        ) : null
+      )}
+    </>
+  );
+}
 
 /**
  * Base component for rendering nodes on the canvas.
  * Provides consistent styling and handle rendering.
+ * A user-defined node name (`data.name`) takes precedence over the type label.
  */
 export function BaseNodeView({
+  data,
   label,
   color = "#666",
   icon,
@@ -57,6 +120,10 @@ export function BaseNodeView({
   selected,
   children,
 }: BaseNodeViewProps) {
+  const displayLabel =
+    typeof data?.name === "string" && data.name.trim() !== ""
+      ? data.name.trim()
+      : label;
   return (
     <div
       style={{
@@ -74,10 +141,12 @@ export function BaseNodeView({
           type="target"
           position={Position.Top}
           id={handle.id}
+          title={handle.label}
+          aria-label={handle.label}
           style={{
             ...handleStyle,
-            backgroundColor: color,
-            left: `${((index + 1) / (targetHandles.length + 1)) * 100}%`,
+            backgroundColor: handle.color ?? color,
+            left: handleOffset(index, targetHandles.length),
           }}
         />
       ))}
@@ -85,26 +154,33 @@ export function BaseNodeView({
       {/* Header */}
       <div style={headerStyle}>
         {icon && <span style={{ color }}>{icon}</span>}
-        <span>{label}</span>
+        <span>{displayLabel}</span>
       </div>
 
       {/* Content */}
       {children && <div style={contentStyle}>{children}</div>}
 
-      {/* Source handles (outputs) */}
+      {/* Source handles (outputs). A branching node names its unconnected
+          outputs below the dots; connected ones are named on their edge
+          (useEdges). The name is always the hover / screen-reader label. */}
       {sourceHandles.map((handle, index) => (
         <Handle
           key={handle.id}
           type="source"
           position={Position.Bottom}
           id={handle.id}
+          title={handle.label}
+          aria-label={handle.label}
           style={{
             ...handleStyle,
-            backgroundColor: color,
-            left: `${((index + 1) / (sourceHandles.length + 1)) * 100}%`,
+            backgroundColor: handle.color ?? color,
+            left: handleOffset(index, sourceHandles.length),
           }}
         />
       ))}
+      {sourceHandles.length > 1 && (
+        <PendingBranchLabels handles={sourceHandles} color={color} />
+      )}
     </div>
   );
 }
