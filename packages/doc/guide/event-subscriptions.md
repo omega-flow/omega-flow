@@ -10,7 +10,7 @@ The engine routes every event to exactly one subject:
 
 ```
 routing               =  event.domain / event.subjectId (or eventExtractor)
-instance identity     =  (domain, workflowId, subjectId)
+instance identity     =  (domain, workflowId, subjectId, instanceId)
 ```
 
 An instance can normally only be resumed by events that resolve to *its own*
@@ -121,10 +121,14 @@ Semantics:
 - **`match.subjectId` omitted** — wildcard subscription: any event of that
   type in the domain resumes the instance.
 
-The `subjectId` is a template resolved **once, at park time**, against the
-instance context. Double-curly-brace placeholders are looked up in a scope where
-`trigger` is the data of the event that started the instance (captured on
-`context.triggerEvent`). Paths support dot notation and array indices. The
+The `subjectId` is a template resolved **at park time** against the instance
+context, and re-resolved each time the instance is persisted while it stays
+parked — if the resolved value changes, the subscription is replaced.
+Double-curly-brace placeholders are looked up in the full
+[dynamic value](/guide/dynamic-values) scope: `trigger` is the data of the
+event that started the instance (captured on `context.triggerEvent`), next to
+`state`, `event` and any host [scope extensions](/guide/scope-extensions).
+Paths support dot notation and array indices. The
 resolved value must equal the **subject id the source event is routed to** —
 e.g. `product:456` when product events are routed to typed `product:<id>`
 subjects.

@@ -33,11 +33,13 @@ class MyCustomNode extends NodeModel {
   async acceptEvent(event: Event): Promise<boolean> {
     // Return true if event is accepted and processing complete
     // Return false if still waiting or event not accepted
+    return true;
   }
 
   async nextNode(event: Event): Promise<NodeModel | null> {
     // Return the next node to execute
     // Return null to end the workflow
+    return this.getDefaultNext();
   }
 }
 ```
@@ -104,7 +106,7 @@ export default class HttpRequestNode extends NodeModel {
     } catch (error) {
       this.setState({
         success: false,
-        error: error.message,
+        error: error instanceof Error ? error.message : String(error),
       });
       return true; // Still accepted, but with error state
     }
@@ -144,13 +146,19 @@ const nodeModels: NodeModelRegistry = {
   HttpRequest: HttpRequestNode,
 };
 
+const scheduler = new InMemoryWorkflowScheduler();
+
 const manager = new WorkflowManager({
-  workflowStore: new InMemoryWorkflowStore("default", workflows),
+  workflowStore: new InMemoryWorkflowStore(
+    workflows.map((workflow) => ({ domain: "default", workflow }))
+  ),
   workflowMemory: new InMemoryWorkflowMemory(),
-  workflowScheduler: new InMemoryWorkflowScheduler(),
+  workflowScheduler: scheduler,
   nodeModels,
   eventExtractor: (event) => ["default", event.data.userId],
 });
+
+scheduler.setWorkflowManager(manager);
 ```
 
 ### Step 3: Use in Workflow
@@ -379,8 +387,10 @@ Everything else on `services` comes from the host — see [Host-provided service
 ```
 
 The engine keeps it current: `instanceId` is filled in on `start()`, and
-`triggerEvent` from the moment the start node fires (and on every later run,
-restored with the context). Use it to correlate a node's own logging and side
+`triggerEvent` while the start node evaluates an event (the trigger
+candidate, cleared again if the start node does not fire), then from the
+moment the start node fires on every later run, restored with the context.
+It always holds the same event as the scope's `trigger`. Use it to correlate a node's own logging and side
 effects with the run — for example to make a mid-flow wait accept only events
 about the same entity the instance was started for:
 
@@ -423,8 +433,9 @@ const manager = new WorkflowManager({
 ```
 
 Pass a function to build them **per event** — the usual case for a long-lived
-manager serving many tenants. It is called once per workflow the event is
-routed to:
+manager serving many tenants. It is called each time the manager builds a
+workflow run for the event — once per active instance it resumes, once for
+the start attempt, and for each targeted delivery — so keep it cheap:
 
 ```typescript
 const manager = new WorkflowManager({
@@ -531,7 +542,9 @@ When no scheduler is provided (e.g., in unit tests), `this.services.scheduler` i
 :::
 
 ::: tip
-A node that extends the built-in `WaitModel` gets addressed timeouts for free:
+A node that extends the built-in Wait model gets addressed timeouts for free.
+The class is not exported by name; extend it through the registry
+(`class MyWait extends defaultNodeModels.Wait`):
 call `this.startWaiting(event)` and `this.resolvesWait(event)`, or reuse
 `this.scheduleTimeout(source, time, delayMs)`. See
 [Timeouts are addressed](/guide/engine-execution#timeouts-are-addressed).
@@ -600,8 +613,8 @@ How the pieces fit together:
 - **Delivery is symmetric.** The delivered event is handed to the parked node
   via the ordinary `acceptEvent(event)`; return `false` to reject it and keep
   waiting.
-- `matchSubjectId` must equal the subject id the source event is routed to by
-  your `eventExtractor`; use `"*"` (`SUBSCRIPTION_WILDCARD`) to match any
+- `matchSubjectId` must equal the subject id the source event is routed to
+  (its envelope `subjectId`, otherwise what your `eventExtractor` returns); use `"*"` (`SUBSCRIPTION_WILDCARD`) to match any
   subject of that event type.
 
 ## State Management
@@ -725,8 +738,8 @@ The engine includes these node types in `defaultNodeModels` exported from `@omeg
 | `Trigger` | Waits for specific event type | True if `event.type === params.event` | First connected node |
 | `Action` | Pass-through action | Always true | First connected node |
 | `Condition` | Evaluates rules using the shared `Conditions` format | Always true (stores result) | "true" or "false" handle |
-| `Wait` | Pauses for duration | True when duration elapsed | First connected node |
-| `TriggerOrTimeout` | Waits for event or timeout | True on event match or timeout | `"trigger"` or `"timeout"` handle |
+| `Wait` | Pauses for duration | True when its own timeout arrives past the deadline (without a scheduler: first event past the deadline) | First connected node |
+| `TriggerOrTimeout` | Waits for event or timeout | True on event match, or when its own timeout arrives past the deadline | `"trigger"` or `"timeout"` handle |
 | `Exit` | Ends workflow | Always true | Returns null |
 
 ## Best Practices

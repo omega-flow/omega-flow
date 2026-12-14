@@ -27,6 +27,8 @@ const manager = new WorkflowManager({
     // Lazy loader: called only when a node references `order`
     order: async ({ event, triggerEvent, services }) => {
       const id = event.data.order_id ?? triggerEvent?.data.order_id;
+      // `shopApi` is a host service passed via `nodeServices`; type it by
+      // augmenting `NodeServices` (see Custom Nodes → Host-provided services)
       return id ? services.shopApi.getOrder(id) : undefined;
     },
 
@@ -77,7 +79,8 @@ A loader receives:
 
 If a loader throws, the engine logs `scope.extension.failed` (warn, with the
 namespace and error message) and the namespace resolves to `undefined` for the
-rest of that event. Conditions on it are false; the run goes on.
+rest of that event. Conditions on it see an `undefined` fact (most operators
+are false; negative ones such as `notEqual` / `notIn` are true); the run goes on.
 
 ## Facts and legacy unprefixed facts
 

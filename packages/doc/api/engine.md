@@ -23,8 +23,8 @@ new WorkflowManager(config: WorkflowManagerConfig)
 | `subscriptionStore` | `SubscriptionStore` *(optional)* | Storage backend for cross-subject [event subscriptions](/guide/event-subscriptions). Absent → subscriptions disabled, zero behavior change |
 | `eventExtractor` | `(event: Event) => [string, string]` *(optional)* | Fallback to derive `[domain, subjectId]` from events without explicit envelope routing. Events carrying top-level `domain`/`subjectId` route by them directly (the extractor is not called); an event with neither is a routing error |
 | `logger` | `Logger \| ((event: Event) => Logger)` *(optional)* | Where the engine writes lifecycle output. A function is resolved once per event, so a shared manager can log through a per-tenant child logger. Defaults to [`defaultLogger`](#logger) |
-| `nodeServices` | `NodeServicesExtension \| ((context: NodeServicesContext) => NodeServicesExtension)` *(optional)* | Extra services merged into every node's `this.services`. A function is called once per workflow the event is routed to. Engine-owned keys always win |
-| `scopeExtensions` | `ScopeExtensions \| ((context: NodeServicesContext) => ScopeExtensions)` *(optional)* | Host namespaces added to the [dynamic value](/guide/dynamic-values) resolution scope. Function values are lazy (possibly async) loaders run only when referenced, at most once per event per instance. `event` / `trigger` / `state` cannot be overridden. See [Scope Extensions](/guide/scope-extensions) |
+| `nodeServices` | `NodeServicesExtension \| ((context: NodeServicesContext) => NodeServicesExtension)` *(optional)* | Extra services merged into every node's `this.services`. A function is called each time the manager builds a workflow run for the event (once per active instance resumed, once for the start attempt, and for each targeted delivery or re-arm). Engine-owned keys always win |
+| `scopeExtensions` | `ScopeExtensions \| ((context: NodeServicesContext) => ScopeExtensions)` *(optional)* | Host namespaces added to the [dynamic value](/guide/dynamic-values) resolution scope. Function values are lazy (possibly async) loaders run only when referenced, at most once per event per instance. `event` / `trigger` / `state` cannot be overridden. A function for the whole option is called like `nodeServices`. See [Scope Extensions](/guide/scope-extensions) |
 
 ### Methods
 
@@ -35,7 +35,8 @@ processEvent(event: Event): Promise<ProcessEventResult>
 ```
 
 Process an event — the single entry point for every incoming message:
-- A subscription **delivery copy** (`event.delivery` present) resumes
+- An **addressed event** (`event.delivery` present: a subscription delivery
+  copy or, since 0.4.0, a `Wait` / `TriggerOrTimeout` timeout) resumes
   exactly the addressed instance (targeted, never starts instances)
 - Any other event is routed to the workflows of its subject: active
   instances are resumed, new instances started if frequency rules allow
@@ -47,7 +48,7 @@ Process an event — the single entry point for every incoming message:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `delivered` | `boolean` *(only for delivery copies)* | Whether the target instance was resumed (`false` = dropped: gone/completed/no longer parked) |
+| `delivered` | `boolean` *(only for addressed events)* | Whether the target instance advanced. `false` when the event was dropped (instance gone, completed, no longer parked on the addressed node, workflow disabled), when the parked node did not accept it (e.g. a stale timeout), or when the instance was orphaned and ended |
 | `deliveries` | `ScheduledDelivery[]` | Deliveries scheduled for matched subscriptions (`scheduleId`, `workflowId`, `subjectId`, `instanceId`, `nodeId`, `matchSubjectId`) |
 
 ::: details How processEvent handles subscriptions internally
@@ -167,13 +168,20 @@ import {
   defaultNodeModels,
 } from "@omega-flow/engine";
 
+const scheduler = new InMemoryWorkflowScheduler();
+
 const manager = new WorkflowManager({
-  workflowStore: new InMemoryWorkflowStore("default", workflows),
+  workflowStore: new InMemoryWorkflowStore(
+    workflows.map((workflow) => ({ domain: "default", workflow }))
+  ),
   workflowMemory: new InMemoryWorkflowMemory(),
-  workflowScheduler: new InMemoryWorkflowScheduler(),
+  workflowScheduler: scheduler,
   nodeModels: defaultNodeModels,
   eventExtractor: (event) => ["default", event.data.userId],
 });
+
+// The in-memory scheduler delivers due events back through the manager
+scheduler.setWorkflowManager(manager);
 
 await manager.processEvent({
   id: "evt-1",
@@ -315,11 +323,11 @@ await workflow.acceptEvent({
 console.log(workflow.getStatus()); // "waiting" | "completed"
 
 // Save state
-const context = workflow.getContext();
-// ... persist context ...
+const savedContext = workflow.getContext();
+// ... persist savedContext ...
 
 // Later, restore and continue
-const workflow2 = new WorkflowModel(workflowDef, nodeTypes);
+const workflow2 = new WorkflowModel(workflowDef, defaultNodeModels);
 workflow2.setContext(savedContext);
 workflow2.start();
 await workflow2.acceptEvent(nextEvent);
@@ -743,6 +751,7 @@ interface WorkflowMemory {
   getContexts(domain: string, workflowId: string, subjectId: string): Promise<Context[]>;
   saveContext(domain: string, workflowId: string, subjectId: string, context: Context): Promise<void>;
   deleteContext(domain: string, workflowId: string, subjectId: string, instanceId: string): Promise<void>;
+  findContexts?(domain: string, query: ContextQuery): Promise<SubjectContext[]>;
 }
 ```
 
@@ -751,6 +760,7 @@ interface WorkflowMemory {
 | `getContexts` | Get all contexts for a workflow and subject |
 | `saveContext` | Save a workflow context |
 | `deleteContext` | Delete a specific workflow instance context |
+| `findContexts` *(optional)* | Find contexts across subjects of a domain (`SubjectContext` = `Context & { subjectId }`). Used by `listInstancesOnNode` / `endInstancesOnNode`; without it the manager falls back to `getAllContexts` when present |
 
 ### WorkflowScheduler
 
@@ -820,7 +830,7 @@ Helpers exported alongside the interface:
 In-memory implementation of WorkflowStore for development and testing.
 
 ```typescript
-new InMemoryWorkflowStore(domain: string, workflows: Workflow[])
+new InMemoryWorkflowStore(workflows?: Array<{ domain: string; workflow: Workflow }>)
 ```
 
 ### InMemoryWorkflowMemory
@@ -836,8 +846,14 @@ new InMemoryWorkflowMemory()
 In-memory implementation of WorkflowScheduler using setTimeout.
 
 ```typescript
-new InMemoryWorkflowScheduler()
+const scheduler = new InMemoryWorkflowScheduler();
+const manager = new WorkflowManager({ /* ... */ workflowScheduler: scheduler });
+scheduler.setWorkflowManager(manager);
 ```
+
+Due events are delivered back through `manager.processEvent()`, so
+`setWorkflowManager()` must be called before anything is scheduled —
+`schedule()` throws `WorkflowManager not set` otherwise.
 
 ### InMemorySubscriptionStore
 
