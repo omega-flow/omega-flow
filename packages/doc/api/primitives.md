@@ -333,7 +333,7 @@ function MyNodeDetail({ node, onChange }) {
 
 ## DurationField
 
-Duration input with unit selection (ms, s, min, h).
+Duration input with separate number fields for days, hours and minutes. The value is stored in milliseconds.
 
 ### Props
 
@@ -357,14 +357,13 @@ interface DurationFieldProps {
 | `error` | `string` | Error message |
 | `hint` | `string` | Hint text |
 
-### Available Units
+### Inputs
 
-| Unit | Display | Multiplier |
-|------|---------|------------|
-| ms | milliseconds | 1 |
-| s | seconds | 1,000 |
-| min | minutes | 60,000 |
-| h | hours | 3,600,000 |
+| Input | Label (key → default) | Range | Multiplier |
+|-------|-----------------------|-------|------------|
+| days | `fields.duration.days` → "d" | ≥ 0 | 86,400,000 |
+| hours | `fields.duration.hours` → "h" | 0–23 | 3,600,000 |
+| minutes | `fields.duration.minutes` → "m" | 0–59 | 60,000 |
 
 ### Usage
 
@@ -391,9 +390,9 @@ function MyNodeDetail({ node, onChange }) {
 ```
 
 The component automatically:
-- Converts stored milliseconds to the most appropriate unit
-- Updates the value in milliseconds when user changes input
-- Shows "1min" for 60000ms, "2h" for 7200000ms, etc.
+- Splits the stored milliseconds into days, hours and minutes (e.g. 90000000 ms → 1 d, 1 h, 0 m)
+- Emits the total in milliseconds whenever one of the inputs changes (negative or fractional input is clamped to a whole number ≥ 0)
+- Drops anything below one minute (seconds and milliseconds are not shown and are lost on the next edit)
 
 ---
 
@@ -444,10 +443,10 @@ function MyNodeDetail({ node, onChange }) {
   return (
     <JsonField
       label="Conditions"
-      value={data.conditions || { all: [] }}
+      value={data.conditions || { groups: [] }}
       onChange={(value) => onChange({ ...data, conditions: value })}
       rows={8}
-      hint="JSON Rules Engine conditions"
+      hint="Conditions (groups of rules)"
     />
   );
 }
@@ -457,15 +456,22 @@ function MyNodeDetail({ node, onChange }) {
 
 ```json
 {
-  "all": [
+  "groups": [
     {
-      "fact": "user.age",
-      "operator": "greaterThan",
-      "value": 18
+      "operator": "all",
+      "conditions": [
+        {
+          "fact": "user.age",
+          "operator": "greaterThan",
+          "value": 18
+        }
+      ]
     }
   ]
 }
 ```
+
+This is the shared `Conditions` format from `@omega-flow/types` (groups are OR-ed; each group is `all` = AND or `any` = OR of its rules).
 
 ---
 
@@ -482,7 +488,7 @@ names, so renames are safe), with a *Custom path* entry for undeclared
 fields. The node list comes from the editor context when available.
 
 The picker menu is rendered in a portal — into the closest editor theme
-container (`[data-omega-flow-theme]` or `.omega-flow-editor`, else
+container (`[data-omega-flow-theme]`, `.omega-flow-editor`, `.omega-flow-theme-dark` or `.omega-flow-theme-light`, else
 `document.body`), so `--of-*` variables still apply — with `position: fixed`
 next to the field. It is never clipped by scrolling dialogs or panels, opens
 upwards when there is no room below, and closes on outside click, scroll and

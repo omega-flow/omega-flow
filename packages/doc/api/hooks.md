@@ -17,7 +17,7 @@ import { useWorkflowEditor } from "@omega-flow/editor";
 ```typescript
 interface UseWorkflowEditorReturn {
   // State
-  workflow: Workflow | null;
+  workflow: Workflow;
   nodes: Node[];
   edges: Edge[];
   options: WorkflowOptions;
@@ -33,7 +33,12 @@ interface UseWorkflowEditorReturn {
   updateNode: (nodeId: string, data: Record<string, unknown>) => void;
   removeNode: (nodeId: string) => void;
   selectNode: (nodeId: string | null) => void;
-  addEdge: (connection: Connection) => void;
+  addEdge: (connection: {
+    source: string;
+    target: string;
+    sourceHandle?: string;
+    targetHandle?: string;
+  }) => void;
   removeEdge: (edgeId: string) => void;
   setName: (name: string) => void;
   setOptions: (options: WorkflowOptions) => void;
@@ -46,7 +51,7 @@ interface UseWorkflowEditorReturn {
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `workflow` | `Workflow \| null` | Original workflow being edited |
+| `workflow` | `Workflow` | Current state serialized as a workflow (same as `getWorkflow()`; recomputed on each render). The originally loaded workflow is on `useWorkflowEditorContext().workflow` |
 | `nodes` | `Node[]` | Current nodes in the flow |
 | `edges` | `Edge[]` | Current edges in the flow |
 | `options` | `WorkflowOptions` | Workflow options (frequency, etc.) |
@@ -180,14 +185,19 @@ interface UseEdgesReturn {
   edges: Edge[];
   onEdgesChange: (changes: EdgeChange[]) => void;
   onConnect: (connection: Connection) => void;
-  addEdge: (connection: Connection) => void;
+  addEdge: (connection: {
+    source: string;
+    target: string;
+    sourceHandle?: string;
+    targetHandle?: string;
+  }) => void;
   removeEdge: (edgeId: string) => void;
 }
 ```
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `edges` | `Edge[]` | Current edges array |
+| `edges` | `Edge[]` | Current edges, with display-only branch labels added to edges that leave a node type with more than one source handle (never saved; `useWorkflowEditor().edges` / `getWorkflow()` return the raw edges) |
 | `onEdgesChange` | `(changes) => void` | Handler for ReactFlow edge changes |
 | `onConnect` | `(connection) => void` | Handler for new connections |
 | `addEdge` | `(connection) => void` | Add a new edge |

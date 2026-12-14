@@ -29,8 +29,14 @@ interface NodeTypeDefinition {
   // Display name in the nodes panel
   label: string;
 
+  // Optional translation key for the label (falls back to `label`)
+  labelKey?: string;
+
   // Optional description/tooltip
   description?: string;
+
+  // Optional translation key for the description (falls back to `description`)
+  descriptionKey?: string;
 
   // Optional icon component
   Icon?: ComponentType<{ size?: number }>;
@@ -38,15 +44,23 @@ interface NodeTypeDefinition {
   // Initial data when node is created
   defaultData: Record<string, unknown>;
 
+  // Output / input connection points; used to label edges leaving each handle
+  sourceHandles?: HandleDefinition[];
+  targetHandles?: HandleDefinition[];
+
   // Component rendered on the canvas
   ViewComponent: ComponentType<NodeViewProps>;
 
   // Component rendered in the detail panel
   DetailComponent: ComponentType<NodeDetailProps>;
+
+  // Fields the node writes into its state at runtime (offered by the
+  // dynamic value picker as `state.<nodeId>.<path>`)
+  stateFields?: StateFieldsDeclaration;
 }
 ```
 
-Connection handles (input/output ports) are defined in the `ViewComponent` using `BaseNodeView`. See [Step 3](#step-3-create-the-view-component) for details.
+Connection handles (input/output ports) are rendered by the `ViewComponent` using `BaseNodeView` (see [Step 3](#step-3-create-the-view-component)). Declare them on the definition too (`sourceHandles` / `targetHandles`): the editor reads them from there to label the edges of multi-output nodes (see [Multiple Output Handles](#multiple-output-handles) below).
 
 ## Creating a Custom Node
 
@@ -377,8 +391,8 @@ canvas stays readable for users who cannot distinguish the colors. Labels are
 also exposed as a hover tooltip and to screen readers, on single-handle nodes
 too.
 
-To translate branch names, give each handle a `labelKey` instead of (or
-alongside) a literal `label`:
+To translate branch names, give each handle a `labelKey` alongside a literal
+`label`:
 
 ```tsx
 const branchSourceHandles: HandleDefinition[] = [
@@ -388,8 +402,10 @@ const branchSourceHandles: HandleDefinition[] = [
 ```
 
 The key is resolved through the editor's translation function, falling back to
-`label` when nothing is registered for it. Inside a view, `resolveHandleLabels`
-applies the same resolution to the handles you hand to `BaseNodeView`:
+`label` when nothing is registered for it. Edge labels are resolved this way
+automatically, but `BaseNodeView` uses `handle.label` as-is for the tooltip and
+the name below an unconnected dot. Pass the handles through
+`resolveHandleLabels` in your view so those are translated too:
 
 ```tsx
 import { resolveHandleLabels, useTranslation } from "@omega-flow/editor";
@@ -474,7 +490,7 @@ Use these primitives for building detail components:
 | `SelectField` | Dropdown select |
 | `CheckboxField` | Boolean toggle |
 | `TextAreaField` | Multi-line text input |
-| `DurationField` | Duration with unit selection (ms/s/min/h) |
+| `DurationField` | Duration as days / hours / minutes inputs (value in ms) |
 | `JsonField` | JSON editor with validation |
 | `FieldGroup` | Groups fields with optional collapse |
 | `Field` | Base wrapper for custom fields |

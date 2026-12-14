@@ -21,6 +21,8 @@ interface WorkflowEditorProps {
   nodeTypes?: NodeTypeDefinition[];
   onWorkflowChange?: (workflow: Workflow) => void;
   onDirtyChange?: (isDirty: boolean) => void;
+  translationFn?: TranslationFunction;
+  translations?: TranslationDictionary;
 }
 ```
 
@@ -31,6 +33,8 @@ interface WorkflowEditorProps {
 | `nodeTypes` | `NodeTypeDefinition[]` | Node types to register (defaults to built-in types) |
 | `onWorkflowChange` | `(workflow: Workflow) => void` | Called when workflow changes |
 | `onDirtyChange` | `(isDirty: boolean) => void` | Called when dirty state changes |
+| `translationFn` | `TranslationFunction` | Custom translation function; replaces the built-in resolver (see [Localization](/guide/localization)) |
+| `translations` | `TranslationDictionary` | Flat dictionary merged over the default English strings; ignored when `translationFn` is set |
 
 ### Usage
 
@@ -256,8 +260,11 @@ function EditorCanvas() {
 ### Frequency Options
 
 The panel shows frequency configuration:
-- **One Time** - Workflow runs once per subject
-- **Every Rematch** - Workflow can re-run at intervals
+- **One time** - Workflow runs once per subject
+- **Every rematch** - Workflow can re-run once no instance is active and the interval since the last start has passed
+- **Every match** - Every matching event starts a new instance, concurrently with the subject's active ones
+
+The interval field is shown for **Every rematch** and **Every match** (for Every match it is optional; no interval means no throttle).
 
 ---
 
@@ -340,8 +347,8 @@ function EditorCanvas() {
 
 The panel shows save status feedback:
 - Displays "Saving..." during save
-- Shows "Saved" on success
-- Shows "Error saving" on failure
+- Shows "Saved successfully" on success (`panels.control.savedSuccessfully`)
+- Shows "Failed to save" on failure (`panels.control.failedToSave`)
 
 ---
 
@@ -376,7 +383,7 @@ interface BaseNodeViewProps {
 | `id` | `string` | - | Node ID |
 | `data` | `Record<string, unknown>` | - | Node data |
 | `selected` | `boolean` | - | Whether node is selected |
-| `label` | `string` | - | Node label |
+| `label` | `string` | - | Node type label (a non-empty `data.name` takes precedence) |
 | `color` | `string` | `"#666"` | Node border color |
 | `icon` | `ReactNode` | - | Icon to display |
 | `sourceHandles` | `HandleDefinition[]` | `[]` | Output handles |
@@ -400,7 +407,7 @@ function MyCustomNodeView({ id, data, selected }: NodeViewProps) {
       sourceHandles={[{ id: "output", label: "Next" }]}
       targetHandles={[{ id: "input", label: "In" }]}
     >
-      <span>{data.someValue}</span>
+      <span>{String((data as { someValue?: string }).someValue ?? "")}</span>
     </BaseNodeView>
   );
 }
