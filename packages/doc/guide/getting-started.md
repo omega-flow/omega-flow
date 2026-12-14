@@ -4,7 +4,7 @@ Welcome to Omega Flow - a node-based event-driven workflow engine with a visual 
 
 ## Overview
 
-Omega Flow consists of three main packages:
+Omega Flow consists of four main packages:
 
 | Package                | Description                                                                |
 | ---------------------- | -------------------------------------------------------------------------- |
@@ -135,6 +135,9 @@ const welcomeWorkflow: Workflow = {
   options: { frequency: { type: "one_time" } },
 };
 
+// Schedules timeouts and delayed events for Wait / TriggerOrTimeout nodes.
+const scheduler = new InMemoryWorkflowScheduler();
+
 // Create manager
 const manager = new WorkflowManager({
   // Store for workflow definitions. Swap for a DB-backed store in production.
@@ -144,15 +147,21 @@ const manager = new WorkflowManager({
   ]),
   // Persists per-Subject Context (current node, state, history) across events.
   workflowMemory: new InMemoryWorkflowMemory(),
-  // Schedules timeouts and delayed events for Wait / TriggerOrTimeout nodes.
-  workflowScheduler: new InMemoryWorkflowScheduler(),
+  workflowScheduler: scheduler,
   // Registry of node implementations (Trigger, Action, Condition, …).
   nodeModels: defaultNodeModels,
-  // Maps an incoming Event to [tenantId, subjectId]. The engine uses the pair
+  // Maps an incoming Event to [domain, subjectId]. The engine uses the pair
   // to load/save the right Context — i.e. which workflow instance this event
-  // belongs to. Return null to ignore an event.
+  // belongs to. It must always return the tuple (there is no "ignore" value);
+  // filter out unwanted events before calling processEvent. Events that carry
+  // `domain` and `subjectId` themselves are routed by those and skip it.
   eventExtractor: (event) => ["default", event.data.userId],
 });
+
+// The in-memory scheduler delivers due events back through the manager, so it
+// must know it. Without this call, scheduling (Wait, TriggerOrTimeout,
+// subscription deliveries) throws "WorkflowManager not set".
+scheduler.setWorkflowManager(manager);
 
 // Process an event
 const event: Event = {
@@ -207,6 +216,9 @@ interface Event {
   id: string;
   time: number; // Unix timestamp (ms)
   type: string; // e.g., "user.signup"
+  domain?: string; // Optional explicit routing (with subjectId)
+  subjectId?: string; // Optional explicit routing (with domain)
+  delivery?: EventDelivery; // Engine-set on subscription copies and timeouts
   data?: any; // Optional payload
 }
 ```

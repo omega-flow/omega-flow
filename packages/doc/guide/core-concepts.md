@@ -68,10 +68,14 @@ A `NodeTypeDefinition` is the editor-side counterpart. It declares how the node 
 interface NodeTypeDefinition {
   type: string;                                  // matches the engine NodeModel
   label: string;                                 // shown in the NodesPanel
+  labelKey?: string;                             // translation key for label
   description?: string;
+  descriptionKey?: string;                       // translation key for description
   Icon?: ComponentType<{ size?: number }>;
   defaultData: Record<string, unknown>;          // initial data on drop
-  ViewComponent: ComponentType<NodeViewProps>;   // canvas rendering + handles
+  sourceHandles?: HandleDefinition[];            // outputs (used to label edges)
+  targetHandles?: HandleDefinition[];            // inputs
+  ViewComponent: ComponentType<NodeViewProps>;   // canvas rendering
   DetailComponent: ComponentType<NodeDetailProps>; // properties panel form
 }
 ```
@@ -156,13 +160,20 @@ A few notes on the built-ins:
 
 #### Defining handles on a custom node
 
-Handles are declared in the editor's `ViewComponent`, not on the `NodeModel` or the `NodeTypeDefinition` itself. Pass `sourceHandles` and `targetHandles` to `BaseNodeView`:
+Handles are an editor concern — the engine's `NodeModel` does not declare them. Declare them on the `NodeTypeDefinition` (`sourceHandles` / `targetHandles`) so the editor can label the edges leaving each branch, and pass the same arrays to `BaseNodeView` in your `ViewComponent` so the dots are rendered:
 
 ```tsx
+const branchSourceHandles = [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }];
+const inputHandles = [{ id: "input", label: "In" }];
+
+// On the NodeTypeDefinition
+{ /* ... */ sourceHandles: branchSourceHandles, targetHandles: inputHandles }
+
+// In the ViewComponent
 <BaseNodeView
   // ...other props
-  sourceHandles={[{ id: "yes", label: "Yes" }, { id: "no", label: "No" }]}
-  targetHandles={[{ id: "input", label: "In" }]}
+  sourceHandles={branchSourceHandles}
+  targetHandles={inputHandles}
 />
 ```
 
@@ -195,6 +206,9 @@ interface Event {
   id: string;       // Unique identifier
   time: number;     // Unix timestamp (ms)
   type: string;     // Event type (e.g., "user.signup")
+  domain?: string;  // Optional explicit routing (with subjectId)
+  subjectId?: string; // Optional explicit routing (with domain)
+  delivery?: EventDelivery; // Engine-set: addresses one instance
   data?: any;       // Optional payload
 }
 ```
@@ -203,15 +217,16 @@ interface Event {
 
 1. Event arrives at Workflow Manager
 2. Manager resolves routing: the event's own top-level `domain`/`subjectId` when present (explicit envelope routing), otherwise the **`eventExtractor`** derives `[domain, subjectId]`
-3. Manager loads workflows for that domain and active contexts for that Subject
-4. For each active instance, the event is passed to the current node's `acceptEvent` method
-5. If a workflow has no active instance for the Subject, the Manager checks `WorkflowOptions.frequency` to decide whether to start a new one
-6. If accepted, the workflow processes and moves to the next node
-7. Process repeats until each workflow reaches a waiting state or completes
+3. If the event carries `delivery` (a subscription delivery copy, or a `system:timeout` scheduled by a `Wait` / `TriggerOrTimeout` node), the Manager resumes **only the addressed instance** and stops here — no other instance sees it and nothing is started
+4. Otherwise the Manager loads the workflows for that domain (skipping those with `options.enabled === false`) and the Subject's contexts for each workflow
+5. For each active instance, the event is passed to the current node's `acceptEvent` method
+6. Then — whether or not instances are active — the Manager checks `WorkflowOptions.frequency` to decide whether the event may start a new instance (with `one_time` / `every_rematch` an active instance blocks it, with `every_match` it does not). A `system:timeout` never starts an instance
+7. If accepted, the workflow processes and moves to the next node
+8. Process repeats until each workflow reaches a waiting state or completes
 
 ### Tenants and Subjects
 
-Routing resolves **explicit first**: an event carrying top-level `domain` and `subjectId` (envelope routing) is routed by them directly — set them at ingest and no extractor is needed. The **`eventExtractor`** you pass to `WorkflowManager` is the fallback for events that arrive without them; it maps an event to a `[domain, subjectId]` tuple — there is no implicit notion of "current user" inside the engine. (Subscription delivery copies created by the engine carry envelope routing, which is what makes them reach their subscriber under any extractor.)
+Routing resolves **explicit first**: an event carrying top-level `domain` and `subjectId` (envelope routing) is routed by them directly — set them at ingest and no extractor is needed. The **`eventExtractor`** you pass to `WorkflowManager` is the fallback for events that arrive without them; it maps an event to a `[domain, subjectId]` tuple — there is no implicit notion of "current user" inside the engine. (Subscription delivery copies and scheduled timeouts created by the engine carry envelope routing, which is what makes them reach their subscriber under any extractor.)
 
 ```typescript
 // Single-tenant: domain is constant, subject is the user
@@ -233,7 +248,7 @@ A useful convention is to make subject ids **typed entity references** (`client:
 
 By default this means a flow can only be driven by events that resolve to its own subject — a flow living under `client:5` never sees an event routed to `product:456`. When one flow needs events from two subject spaces ("when the customer orders product X, wait for product X to be updated"), use **[Event Subscriptions](/guide/event-subscriptions)**: the parked instance registers interest in the foreign subject and the event is delivered back to it, without changing how routing works for everything else.
 
-See [Workflow Execution → Event Extraction](/guide/engine-execution#event-extraction) for more patterns.
+See [Workflow Execution → Event Routing](/guide/engine-execution#event-routing) for more patterns.
 
 ### Starting a new instance vs. resuming
 
@@ -268,6 +283,8 @@ interface Context {
   startedAt: number;            // Start timestamp
   triggerEvent?: Event;         // Event that started the instance
   subscriptions?: ContextSubscription[]; // Active event subscriptions
+  endReason?: string;           // Why an instance was ended early (e.g. "orphaned")
+  version?: number;             // Optimistic-lock version (persistent memories)
 }
 ```
 
@@ -321,7 +338,7 @@ Subject can re-enter when they match trigger conditions again, but:
 - Not more than once simultaneously
 - Not more often than the specified interval
 
-**Use case:** Re-engagement workflow - can restart every 7 days if user is inactive.
+**Use case:** Re-engagement workflow - can restart at most once a day if user is inactive.
 
 #### Every Match
 
@@ -387,10 +404,13 @@ Here's a complete example - a user onboarding workflow:
         type: "Condition",
         data: {
           conditions: {
-            all: [{
-              fact: "user.completed_profile",
-              operator: "equal",
-              value: true
+            groups: [{
+              operator: "all",
+              conditions: [{
+                fact: "user.completed_profile",
+                operator: "equal",
+                value: true
+              }]
             }]
           }
         },
@@ -430,7 +450,7 @@ This workflow:
 1. Triggers on `user.signup` event
 2. Sends a welcome email
 3. Waits 24 hours
-4. Checks if user completed their profile
+4. Checks `user.completed_profile` (an unprefixed fact is read from the current event's `data` — here the timeout, which carries the signup event's payload; to check fresh state, reference a [scope extension](/guide/scope-extensions) that loads the user)
 5. If not, sends a reminder email
 6. Exits
 
