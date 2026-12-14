@@ -102,3 +102,15 @@ describe("NodeModel.stateFields", () => {
     expect(new BrokenModel({ id: "3", data: {} }).getStateFields()).toEqual([]);
   });
 });
+
+describe("findScopeReferences on hostile input", () => {
+  it("stays linear on unterminated placeholders", () => {
+    const started = Date.now();
+    expect(findScopeReferences(`{{{{${" ".repeat(50000)}z`)).toEqual([]);
+    expect(findScopeReferences("{{  order.id }} and {{client.tags}}")).toEqual([
+      "order",
+      "client",
+    ]);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+});

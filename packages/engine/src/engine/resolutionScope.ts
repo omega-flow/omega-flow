@@ -92,7 +92,8 @@ export function buildStateScope(nodes: NodeModel[]): Record<string, unknown> {
   return state;
 }
 
-const TEMPLATE_PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
+// One quantifier, trimmed in code: see PLACEHOLDER in nodes/templateResolver.
+const TEMPLATE_PLACEHOLDER = /\{\{([^{}]+)\}\}/g;
 
 /**
  * Root namespace of a dot-notation path: `order.tags` → `order`,
@@ -118,7 +119,7 @@ export function findScopeReferences(value: unknown): string[] {
         return;
       }
       for (const match of current.matchAll(TEMPLATE_PLACEHOLDER)) {
-        const root = scopeNamespaceOf(match[1]);
+        const root = scopeNamespaceOf(match[1].trim());
         if (root) {
           found.add(root);
         }

@@ -149,3 +149,27 @@ describe("resolveDeep", () => {
     expect(resolveDeep(null, scope)).toBeNull();
   });
 });
+
+describe("placeholder parsing", () => {
+  const scope = { order: { id: 7 } };
+
+  it("trims spaces inside the braces", () => {
+    expect(resolveTemplate("#{{  order.id  }}", scope)).toBe("#7");
+    expect(resolveValue("{{ order.id }}", scope)).toBe(7);
+  });
+
+  it("an empty or blank placeholder resolves to nothing", () => {
+    expect(resolveTemplate("x{{   }}", scope)).toBeUndefined();
+    expect(resolveValue("{{ }}", scope)).toBeUndefined();
+  });
+
+  // CodeQL js/polynomial-redos: `{{` followed by many spaces and no closing
+  // braces used to backtrack polynomially.
+  it("stays linear on unterminated placeholders", () => {
+    const hostile = `{{{{${" ".repeat(50000)}z`;
+    const started = Date.now();
+    expect(resolveTemplate(hostile, scope)).toBe(hostile);
+    expect(resolveValue(hostile, scope)).toBe(hostile);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+});

@@ -87,6 +87,9 @@ Dynamic values: host scope extensions, a shared state-fields contract,
   changes: `services.instance.triggerEvent` is now set on the start node, and
   a context without a trigger event (saved by older versions) gets an empty
   `trigger` instead of the current event.
+- `{{path}}` placeholders are parsed in linear time; the previous pattern
+  backtracked polynomially on `{{` followed by many spaces (CodeQL
+  js/polynomial-redos). Spaces inside the braces are still trimmed.
 - Node models accept `static stateFields` (the editor's declaration), read
   with `getStateFields()`.
 

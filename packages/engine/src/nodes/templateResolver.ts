@@ -10,15 +10,22 @@
  * (`undefined`/`null`) or to a non-scalar (object/array): a partially
  * resolved template is never returned.
  */
+/**
+ * A `{{path}}` placeholder. One quantifier, the path trimmed in code:
+ * `\{\{\s*([^{}]+?)\s*\}\}` backtracked polynomially on `{{` followed by
+ * many spaces and no closing braces (CodeQL js/polynomial-redos).
+ */
+const PLACEHOLDER = /\{\{([^{}]+)\}\}/g;
+
 export function resolveTemplate(
   template: string,
   scope: Record<string, unknown>
 ): string | undefined {
   let failed = false;
   const result = template.replace(
-    /\{\{\s*([^{}]+?)\s*\}\}/g,
+    PLACEHOLDER,
     (_match, path: string) => {
-      const value = resolvePath(scope, path);
+      const value = resolvePath(scope, path.trim());
       if (value === undefined || value === null || typeof value === "object") {
         failed = true;
         return "";
@@ -30,7 +37,7 @@ export function resolveTemplate(
 }
 
 /** Matches a string that is exactly one `{{path}}` placeholder. */
-const EXACT_PLACEHOLDER = /^\{\{\s*([^{}]+?)\s*\}\}$/;
+const EXACT_PLACEHOLDER = /^\{\{([^{}]+)\}\}$/;
 
 /**
  * Resolve a single value that may contain `{{path}}` placeholders.
@@ -51,7 +58,7 @@ export function resolveValue(
   }
   const exact = value.match(EXACT_PLACEHOLDER);
   if (exact) {
-    const resolved = resolvePath(scope, exact[1]);
+    const resolved = resolvePath(scope, exact[1].trim());
     return resolved === null ? undefined : resolved;
   }
   if (value.includes("{{")) {
