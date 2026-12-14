@@ -74,6 +74,10 @@ Override specific CSS variables in your own stylesheet:
 }
 ```
 
+::: warning Overrides and theme wrappers
+`styles.css` declares the default values on `:root`, `.omega-flow-editor` **and** `[data-omega-flow-theme]`. An element with a `data-omega-flow-theme` attribute (or the `omega-flow-editor` class) therefore re-declares the defaults, and overrides set only on `:root` (or via `document.documentElement.style`) do not reach anything inside it. When you use a theme wrapper, put your overrides on a selector that matches the wrapper too, e.g. `:root, [data-omega-flow-theme] { ... }`, or set them on the wrapper element itself.
+:::
+
 Then import both files:
 
 ```tsx
@@ -131,9 +135,9 @@ function ThemeToggle() {
 }
 ```
 
-When the attribute is `"light"`, the base variables from `styles.css` apply (defined on `:root`). When switched to `"dark"`, the dark overrides from `themes/dark.css` take effect on the wrapper and its descendants.
+When the attribute is `"light"`, the base variables from `styles.css` apply (declared on `:root`, `.omega-flow-editor` and `[data-omega-flow-theme]`, so the wrapper re-declares them itself). When switched to `"dark"`, the dark overrides from `themes/dark.css` take effect on the wrapper and its descendants.
 
-Or apply theme variables programmatically:
+Or apply theme variables programmatically (on the element that carries `data-omega-flow-theme`, if any — see the warning above):
 
 ```tsx
 function applyTheme(theme: Record<string, string>) {
@@ -210,7 +214,7 @@ This is useful for:
 --of-node-trigger-timeout-color: #607D8B;
 
 /* Node common styling */
---of-node-bg: #fff;
+--of-node-bg: var(--of-color-bg-primary);
 --of-node-content-color: #666;
 --of-node-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 ```

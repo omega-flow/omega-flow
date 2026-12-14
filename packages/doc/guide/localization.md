@@ -198,7 +198,7 @@ If using `translationFn`, your external i18n library handles all keys (both buil
 
 ## Translation Keys Reference
 
-All built-in translation keys are listed below. Import `defaultTranslations` to see the full set programmatically:
+The built-in keys are grouped by prefix: `panels.*` (editor panels), `nodes.*` (canvas node views and handle names), `nodeTypes.*` (node type labels and descriptions in the nodes panel), `nodeDetails.*` (detail panel forms), `conditionBuilder.*` (condition builder dialog) and `fields.*` (form primitives). Import `defaultTranslations` to see the full set with their English defaults:
 
 ```ts
 import { defaultTranslations } from "@omega-flow/editor";
@@ -263,7 +263,7 @@ The complete set of default English translations. Useful as a starting point for
 
 When adding translations for custom nodes, we recommend using a prefix convention:
 
-- **Built-in editor keys:** `panels.*`, `nodes.*`, `nodeDetails.*`, `fields.*`
+- **Built-in editor keys:** `panels.*`, `nodes.*`, `nodeTypes.*`, `nodeDetails.*`, `conditionBuilder.*`, `fields.*`
 - **Custom node keys:** `customNodes.<nodeType>.*`
 - **App-level keys:** `app.*`
 

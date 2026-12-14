@@ -54,13 +54,18 @@ const myWorkflow: Workflow = {
 };
 
 // 2. Create the manager
+const scheduler = new InMemoryWorkflowScheduler();
+
 const manager = new WorkflowManager({
-  workflowStore: new InMemoryWorkflowStore("default", [myWorkflow]),
+  workflowStore: new InMemoryWorkflowStore([{ domain: "default", workflow: myWorkflow }]),
   workflowMemory: new InMemoryWorkflowMemory(),
-  workflowScheduler: new InMemoryWorkflowScheduler(),
+  workflowScheduler: scheduler,
   nodeModels: defaultNodeModels,
   eventExtractor: (event) => ["default", event.data.userId],
 });
+
+// The in-memory scheduler delivers due events back through the manager
+scheduler.setWorkflowManager(manager);
 
 // 3. Process events
 const event: Event = {
@@ -115,6 +120,12 @@ interface WorkflowManagerConfig {
   nodeServices?:
     | NodeServicesExtension
     | ((context: NodeServicesContext) => NodeServicesExtension);
+
+  // Host namespaces (e.g. `order`) added to the dynamic value scope
+  // -> see Scope Extensions.
+  scopeExtensions?:
+    | ScopeExtensions
+    | ((context: NodeServicesContext) => ScopeExtensions);
 }
 ```
 
@@ -168,9 +179,10 @@ const result = await manager.processEvent(event);
 
 `processEvent` is the single entry point for every incoming message:
 
-1. If the event is a subscription **delivery copy** (`event.delivery`
-   present), resume exactly the addressed instance — targeted, never starts
-   instances — and return `{ delivered, deliveries: [] }`.
+1. If the event is addressed (`event.delivery` present: a subscription
+   delivery copy or a `Wait` / `TriggerOrTimeout` timeout), resume exactly
+   the addressed instance — targeted, never starts instances — and return
+   `{ delivered, deliveries: [] }`.
 2. Otherwise resolve routing, load all workflows for the domain, and for each:
    - Resume all active instances with the event
    - Check if a new instance should start
@@ -189,9 +201,11 @@ event to *every* workflow in the domain (and may start new instances), a
 delivery copy triggers a **targeted resume — it never starts instances**:
 the manager loads exactly the addressed context, lets the parked node accept
 the event, and persists the result. The delivery is dropped with a log
-(`result.delivered === false`) when the instance is gone, already completed,
-or no longer parked on the node recorded in `event.delivery.nodeId`, which
-makes redelivery idempotent.
+when the instance is gone, already completed, or no longer parked on the
+node recorded in `event.delivery.nodeId`, which makes redelivery idempotent.
+`result.delivered` is `false` in those cases, and also when the parked node
+did not accept the event (e.g. a stale timeout) or the instance was orphaned
+and ended.
 
 See the [Event Subscriptions guide](/guide/event-subscriptions) for the full
 event flow and failure modes.
@@ -221,8 +235,8 @@ subject arrives after the deadline:
 The re-arm covers timeouts that were lost, late, or dropped because the
 workflow was disabled when they fired: the next event of the subject brings
 the instance back on its own timeout instead of feeding an unrelated event to
-the following nodes. Without a configured scheduler (a `WorkflowModel` driven
-directly, e.g. in unit tests) there is no timeout to wait for, and the first
+the following nodes. Without a scheduler in the node services (e.g. a
+`WorkflowModel` driven directly in unit tests without one) there is no timeout to wait for, and the first
 event past the deadline still resolves the wait.
 
 **Re-enabling a disabled workflow.** While a workflow is disabled
@@ -279,16 +293,16 @@ To persist workflow state between events:
 
 ```typescript
 // After processing, get the context
-const context = workflow.getContext();
-// Save context to your database...
+const savedContext = workflow.getContext();
+// Save it to your database...
 
 // Later, restore and continue
-const workflow = new WorkflowModel(myWorkflow, defaultNodeModels);
-workflow.setContext(savedContext);
-workflow.start();
+const restored = new WorkflowModel(myWorkflow, defaultNodeModels);
+restored.setContext(savedContext);
+restored.start();
 
 // Process the next event
-await workflow.acceptEvent(nextEvent);
+await restored.acceptEvent(nextEvent);
 ```
 
 ## Storage Interfaces
@@ -315,7 +329,8 @@ interface WorkflowMemory {
   getContexts(domain: string, workflowId: string, subjectId: string): Promise<Context[]>;
   saveContext(domain: string, workflowId: string, subjectId: string, context: Context): Promise<void>;
   deleteContext(domain: string, workflowId: string, subjectId: string, instanceId: string): Promise<void>;
-  // Optional: needed by listInstancesOnNode / endInstancesOnNode
+  // Optional: used by listInstancesOnNode / endInstancesOnNode
+  // (the manager falls back to getAllContexts when a memory lacks it)
   findContexts?(domain: string, query: ContextQuery): Promise<Array<Context & { subjectId: string }>>;
 }
 
@@ -336,7 +351,10 @@ Schedules future events:
 
 ```typescript
 interface WorkflowScheduler {
-  // Implementation varies based on your scheduling needs
+  // Deliver `event` back to manager.processEvent() after `delayMs`;
+  // resolves to an id that can be passed to cancel()
+  schedule(event: Event, delayMs: number): Promise<string>;
+  cancel(scheduleId: string): Promise<boolean>;
 }
 ```
 
@@ -359,7 +377,7 @@ The engine includes in-memory implementations for development and testing:
 
 - `InMemoryWorkflowStore` - Stores workflows in memory
 - `InMemoryWorkflowMemory` - Stores contexts in memory
-- `InMemoryWorkflowScheduler` - Basic scheduler implementation
+- `InMemoryWorkflowScheduler` - Basic `setTimeout` scheduler (call `scheduler.setWorkflowManager(manager)` before use)
 - `InMemorySubscriptionStore` - Stores event subscriptions in memory
 
 For production, implement these interfaces with your preferred storage (database, Redis, etc.).
@@ -482,6 +500,10 @@ interface Context {
   history: WorkflowHistoryItem[]; // Execution log
   isCompleted?: boolean;        // Completion flag
   startedAt: number;            // Start timestamp (ms)
+  triggerEvent?: Event;         // Event that started the instance
+  subscriptions?: ContextSubscription[]; // Managed by the WorkflowManager
+  endReason?: string;           // Set when the instance was ended early
+  version?: number;             // Optimistic lock, managed by the memory backend
 }
 ```
 
@@ -491,10 +513,11 @@ The `history` array tracks all state transitions:
 
 ```typescript
 interface WorkflowHistoryItem {
-  nodeId: string;
-  status: string;
-  timestamp: number;
-  eventId?: string;
+  time: number;                 // Timestamp (ms)
+  type: "started" | "step" | "completed" | "ended";
+  fromNodeId?: string | null;
+  toNodeId?: string | null;
+  reason?: string;              // Why the instance was ended (`ended` only)
 }
 ```
 
@@ -521,8 +544,9 @@ await manager.endInstancesOnNode(domain, workflowId, nodeId, {
 ```
 
 Ended instances run nothing further: no node downstream of the parked one is
-executed. Both calls need a `WorkflowMemory` that implements `findContexts`
-(the in-memory and DynamoDB memories do).
+executed. Both calls use `WorkflowMemory.findContexts` (the in-memory and
+DynamoDB memories implement it); a memory without it falls back to
+`getAllContexts` when present, otherwise the call throws.
 
 ## Logging
 

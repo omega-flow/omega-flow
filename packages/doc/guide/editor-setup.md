@@ -245,7 +245,7 @@ The editor comes with 6 built-in node types:
 |-----------|-------------|----------------|
 | **Trigger** | Starts workflow on event | `{ params: { event: string } }` |
 | **Action** | Performs an action | `{ action: string, params: object }` |
-| **Condition** | Branches based on rules | `{ conditions: { all: [] } }` |
+| **Condition** | Branches based on rules | `{ conditions: { groups: [{ operator, conditions: [] }] } }` (the shared `Conditions` format from `@omega-flow/types`; a new node starts with the legacy empty `{ all: [] }`, replaced with the `groups` format once rules are edited in the condition builder) |
 | **Wait** | Pauses for duration | `{ params: { duration: number } }` |
 | **TriggerOrTimeout** | Waits for event or timeout | `{ params: { event: string, duration: number } }` |
 | **Exit** | Ends the workflow | `{}` |

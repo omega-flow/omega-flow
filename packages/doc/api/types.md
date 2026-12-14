@@ -34,6 +34,7 @@ The main workflow definition containing the flow graph and metadata.
 ```typescript
 interface WorkflowOptions {
   frequency?: WorkflowFrequency;
+  enabled?: boolean;
   [key: string]: any;
 }
 ```
@@ -43,6 +44,7 @@ Workflow configuration options.
 | Property | Type | Description |
 |----------|------|-------------|
 | `frequency` | `WorkflowFrequency` | Execution frequency settings |
+| `enabled` | `boolean` | `false` disables the workflow: the engine neither starts nor resumes instances (contexts are kept). `undefined` = enabled |
 
 ---
 
@@ -154,7 +156,7 @@ for addressing lives on the envelope (`domain`, `subjectId`, `delivery`) —
 | `time` | `number` | Timestamp (Unix ms) |
 | `type` | `string` | Event type for matching |
 | `domain` | `string` *(optional)* | Explicit envelope routing: the domain (tenant). When both `domain` and `subjectId` are set, they always win over the configured `eventExtractor` |
-| `subjectId` | `string` *(optional)* | Explicit envelope routing: the subject the event is addressed to (e.g. `client:5`). Set by the engine on subscription delivery copies |
+| `subjectId` | `string` *(optional)* | Explicit envelope routing: the subject the event is addressed to (e.g. `client:5`). Set by the engine on subscription delivery copies and scheduled timeouts |
 | `delivery` | `EventDelivery` *(optional)* | Present only on engine-authored events — subscription delivery copies and scheduled timeouts: the one instance this event must resume |
 | `data` | `any` | Optional payload data |
 
@@ -280,7 +282,7 @@ A record of workflow execution events.
 | Property | Type | Description |
 |----------|------|-------------|
 | `time` | `number` | When this occurred |
-| `type` | `string` | Type of history event; `ended` = ended where it stood (orphaned or by the host) |
+| `type` | `"started" \| "step" \| "completed" \| "ended"` | Type of history event; `ended` = ended where it stood (orphaned or by the host) |
 | `fromNodeId` | `string \| null` | Source node |
 | `toNodeId` | `string \| null` | Destination node |
 | `reason` | `string` | Why the instance was ended (`ended` only) |
@@ -331,7 +333,9 @@ one node (empty list when missing or when the function throws).
 interface NodeTypeDefinition {
   type: string;
   label: string;
+  labelKey?: string;
   description?: string;
+  descriptionKey?: string;
   Icon?: ComponentType<{ size?: number }>;
   defaultData: Record<string, unknown>;
   sourceHandles?: HandleDefinition[];
@@ -347,8 +351,10 @@ Complete definition of a node type.
 | Property | Type | Description |
 |----------|------|-------------|
 | `type` | `string` | Unique type identifier |
-| `label` | `string` | Display name |
-| `description` | `string` | Tooltip/description text |
+| `label` | `string` | Display name (fallback when `labelKey` has no translation) |
+| `labelKey` | `string` | Translation key for the display name |
+| `description` | `string` | Tooltip/description text (fallback when `descriptionKey` has no translation) |
+| `descriptionKey` | `string` | Translation key for the description |
 | `Icon` | `ComponentType` | Icon component |
 | `defaultData` | `Record` | Initial data for new nodes |
 | `sourceHandles` | `HandleDefinition[]` | Output handles. Declared here, not only in the view, so the editor can name the edges leaving each branch |
@@ -361,7 +367,7 @@ Complete definition of a node type.
 
 ### StateFieldDefinition
 
-Moved to `@omega-flow/types` — see [StateFieldDefinition](#statefielddefinition-1)
+Moved to `@omega-flow/types` — see [StateFieldDefinition](#statefielddefinition)
 under Core Types. `@omega-flow/editor` re-exports it (and
 `StateFieldsDeclaration`) unchanged.
 
@@ -453,7 +459,12 @@ interface WorkflowEditorActions {
   updateNodePosition: (nodeId: string, position: { x: number; y: number }) => void;
   removeNode: (nodeId: string) => void;
   selectNode: (nodeId: string | null) => void;
-  addEdge: (connection: Connection) => void;
+  addEdge: (connection: {
+    source: string;
+    target: string;
+    sourceHandle?: string;
+    targetHandle?: string;
+  }) => void;
   removeEdge: (edgeId: string) => void;
   setName: (name: string) => void;
   setOptions: (options: WorkflowOptions) => void;

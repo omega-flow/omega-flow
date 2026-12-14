@@ -32,7 +32,7 @@ features:
 
 ```bash
 pnpm add @omega-flow/engine @omega-flow/types
-pnpm add @omega-flow/editor    # for the visual editor
+pnpm add @omega-flow/editor @xyflow/react    # for the visual editor
 ```
 
 ## Quick Example
@@ -43,7 +43,6 @@ import {
   WorkflowEditor,
   NodesPanel,
   DetailPanel,
-  ControlPanel,
   useNodes,
   useEdges,
   useNodeRegistry,

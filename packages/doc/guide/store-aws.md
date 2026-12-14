@@ -15,7 +15,7 @@ These are drop-in replacements for the `InMemory*` implementations used in devel
 
 Why DynamoDB and SQS FIFO + EventBridge Scheduler, and not a relational database and a job runner? Because the engine's own model maps onto these services almost one-to-one:
 
-- **DynamoDB** — every access the engine makes is an exact-key read or write: definitions by `(domain, workflowId)`, contexts by `(contextKey, instanceId)`, subscriptions by their composite match key. There are no joins, no scans, no ad-hoc queries — so a key-value store gives single-digit-millisecond access with nothing wasted. Partition keys give free per-tenant isolation, conditional writes power the optimistic-locking guard on context saves, DynamoDB TTL garbage-collects orphaned subscriptions, and on-demand billing means an idle workflow system costs nothing.
+- **DynamoDB** — every access the engine makes on the event path is an exact-key read or write: definitions by `(domain, workflowId)`, contexts by `(contextKey, instanceId)`, subscriptions by their composite match key. There are no joins and no scans (the only exception is the admin-side `findContexts`, which reads a domain's partition of the GSI — see below) — so a key-value store gives single-digit-millisecond access with nothing wasted. Partition keys give free per-tenant isolation, conditional writes power the optimistic-locking guard on context saves, DynamoDB TTL garbage-collects orphaned subscriptions, and on-demand billing means an idle workflow system costs nothing.
 - **SQS FIFO** — the engine's concurrency model is *one writer per subject*: all events for a subject must be processed in order, one at a time, while different subjects proceed in parallel. That is precisely what a FIFO queue's `MessageGroupId` provides (group = `${domain}#${subjectId}`) — ordering and serialization per subject without locks. With a Lambda event source you also get batching, retries, DLQ routing, and partial-batch failure handling for free, and a poison message blocks only its own group.
 - **EventBridge Scheduler** — `Wait` nodes and timeouts need one-time timers at arbitrary future moments, potentially millions of them. EventBridge Scheduler holds them without any polling infrastructure, self-deletes each schedule after it fires, and delivers straight into the same FIFO queue with the same message group — so a timer wake-up stays serialized behind the subject's live events instead of racing them.
 
@@ -94,7 +94,7 @@ The contexts table requires one **Global Secondary Index**:
 |------------|--------------|----------|------------|
 | `domain-subjectId-index` | `domain` (S) | `subjectId` (S) | ALL |
 
-This GSI enables listing all contexts for a domain (`getAllContexts`) and for a specific subject (`getAllContextsForSubject`).
+This GSI enables listing all contexts for a domain (`getAllContexts`, `findContexts`) and for a specific subject (`getAllContextsForSubject`).
 
 ### Subscriptions Table (optional)
 
@@ -176,6 +176,7 @@ interface DynamoDBWorkflowMemoryConfig {
 | `isCompleted` | — | Mirrored from Context for filtering |
 | `startedAt` | — | Mirrored from Context for sorting |
 | `updatedAt` | — | Epoch ms, updated on every save |
+| `version` | — | Optimistic-lock counter; the save is a conditional write on it (also mirrored into `data.version`) |
 
 The composite partition key groups all instances of a workflow for a given subject together, making `getContexts` a single partition query. The `domain` and `subjectId` attributes are written alongside every item to power the GSI.
 
@@ -281,20 +282,20 @@ interface SqsFifoWorkflowSchedulerConfig {
 
 The scheduler picks a path by delay:
 
-- **Immediate send (`delayMs` < 1 s)** — used for [subscription delivery copies](/guide/event-subscriptions): a direct `sqs:SendMessage` to the queue. No EventBridge resource is created, there is no minute-granularity latency, and a burst of matches (e.g. a wildcard subscription during a bulk import) creates no `CreateSchedule` TPS pressure. `cancel()` returns `false` for these — the message is already on the queue.
+- **Immediate send (`delayMs` < 1 s)** — used for [subscription delivery copies](/guide/event-subscriptions), re-armed overdue timeouts (scheduled with delay 0) and `Wait` durations under 1 s: a direct `sqs:SendMessage` to the queue. No EventBridge resource is created, there is no minute-granularity latency, and a burst of matches (e.g. a wildcard subscription during a bulk import) creates no `CreateSchedule` TPS pressure. `cancel()` returns `false` for these — the message is already on the queue.
 - **Real delays (`Wait` wake-ups, timeouts)** — a one-time EventBridge schedule with `ActionAfterCompletion: DELETE` (auto-cleans after firing), clamped to fire **at least 1 minute ahead**: EventBridge rejects `at()` times in the past, and FIFO queues do not support per-message `DelaySeconds`, so even short delays must be schedules. Firing late is safer than firing early.
 
 ### MessageGroupId
 
 The FIFO group is resolved **envelope-first**, matching the engine's routing precedence:
 
-1. When the event carries top-level `domain` and `subjectId` (explicit envelope routing — e.g. subscription delivery copies created by the engine), the group is `${event.domain}#${event.subjectId}`. The extractor is never called.
-2. Otherwise `messageGroupIdExtractor(event)` is used. It **must** produce the same key your event producer and the consumer's `eventExtractor` use (`${domain}#${subjectId}`), or a wake-up and a live event for the same subject would land in different groups and lose their ordering guarantee.
+1. When the event carries top-level `domain` and `subjectId` (explicit envelope routing — e.g. subscription delivery copies and, since 0.4.0, timeouts scheduled by `Wait` / `TriggerOrTimeout` nodes under the `WorkflowManager`), the group is `${event.domain}#${event.subjectId}`. The extractor is never called.
+2. Otherwise `messageGroupIdExtractor(event)` is used. It **must** produce the same key your event producer and the consumer's `eventExtractor` use (`${domain}#${subjectId}`), or a wake-up and a live event for the same subject would land in different groups and lose their ordering guarantee. Since engine-scheduled timeouts carry envelope routing, this now matters only for host-authored events (and timeouts from a `WorkflowModel` driven outside the manager).
 3. An event with neither is an error.
 
 ### Deduplication
 
-- The **immediate-send path** sets an explicit `MessageDeduplicationId`. The default is delivery-aware: `${event.id}#${delivery.instanceId}#${delivery.nodeId}` for subscription delivery copies — two copies of one source event addressed at different subscribers must **not** dedup each other — and plain `event.id` otherwise.
+- The **immediate-send path** sets an explicit `MessageDeduplicationId`. The default is delivery-aware: `${event.id}#${delivery.instanceId}#${delivery.nodeId}` for every event carrying `delivery` — subscription delivery copies (two copies of one source event addressed at different subscribers must **not** dedup each other) and, since 0.4.0, addressed timeouts — and plain `event.id` otherwise.
 - The **EventBridge path** cannot set a dedup id (the SQS target does not expose it), so the queue must have `ContentBasedDeduplication` enabled.
 
 ### Queue Requirements
@@ -339,17 +340,28 @@ plus `iam:PassRole` for the scheduler role, **and** — because the immediate-se
 You can mix AWS and in-memory implementations. For example, use DynamoDB for storage but keep the in-memory scheduler during local development:
 
 ```typescript
-import { InMemoryWorkflowScheduler } from "@omega-flow/engine";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import {
+  WorkflowManager,
+  InMemoryWorkflowScheduler,
+  defaultNodeModels,
+} from "@omega-flow/engine";
 import {
   DynamoDBWorkflowStore,
   DynamoDBWorkflowMemory,
 } from "@omega-flow/store-aws";
 
+const ddb = new DynamoDBClient({ region: "eu-west-1" });
+const scheduler = new InMemoryWorkflowScheduler();
+
 const manager = new WorkflowManager({
   workflowStore: new DynamoDBWorkflowStore({ client: ddb, tableName: "workflows" }),
   workflowMemory: new DynamoDBWorkflowMemory({ client: ddb, tableName: "contexts" }),
-  workflowScheduler: new InMemoryWorkflowScheduler(),
+  workflowScheduler: scheduler,
   nodeModels: defaultNodeModels,
   eventExtractor: (event) => ["default", event.data.userId],
 });
+
+// The in-memory scheduler delivers due events through the manager.
+scheduler.setWorkflowManager(manager);
 ```
