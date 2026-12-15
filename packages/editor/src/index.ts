@@ -21,7 +21,11 @@ export {
   useNodeRegistry,
   useDragAndDrop,
   useSelectedNode,
+  useFlowProps,
 } from "./hooks";
+
+// Run view helpers (read-only mode, badges, run path highlight)
+export { pathFromHistory, resolveBadge } from "./utils/runPath";
 
 // Node system
 export { defaultNodeTypes, mergeNodeTypes } from "./nodes";
@@ -94,6 +98,9 @@ export type {
   NodeViewProps,
   NodeDetailProps,
   HandleDefinition,
+  BadgeSource,
+  RunPathHighlight,
+  WorkflowEditorViewSettings,
 } from "./context/types";
 
 // Types - Node views

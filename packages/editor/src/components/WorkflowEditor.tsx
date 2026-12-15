@@ -25,6 +25,10 @@ export function WorkflowEditor({
   onDirtyChange,
   translationFn,
   translations,
+  readOnly,
+  nodeBadges,
+  edgeBadges,
+  highlightPath,
 }: WorkflowEditorProps) {
   return (
     <ReactFlowProvider>
@@ -37,6 +41,10 @@ export function WorkflowEditor({
           nodeTypes={nodeTypes}
           onWorkflowChange={onWorkflowChange}
           onDirtyChange={onDirtyChange}
+          readOnly={readOnly}
+          nodeBadges={nodeBadges}
+          edgeBadges={edgeBadges}
+          highlightPath={highlightPath}
         >
           {children}
         </WorkflowEditorProvider>

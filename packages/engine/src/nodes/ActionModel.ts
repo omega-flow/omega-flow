@@ -76,6 +76,11 @@ export default class ActionModel extends NodeModel {
    * @returns The next NodeModel, or null if no connection exists
    */
   async nextNode(_event: Event): Promise<NodeModel | null> {
+    // An action that moves on did its work unless it reported otherwise
+    // (e.g. `failed` / `skipped` from a host subclass).
+    if (!this.peekOutcome()?.result) {
+      this.reportOutcome({ result: "done" });
+    }
     return this.getDefaultNext();
   }
 }

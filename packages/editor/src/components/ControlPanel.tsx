@@ -66,7 +66,7 @@ export function ControlPanel({
   onSave,
   renderActions,
 }: ControlPanelProps) {
-  const { name, setName, isDirty, getWorkflow, markClean } =
+  const { name, setName, isDirty, getWorkflow, markClean, readOnly } =
     useWorkflowEditorContext();
   const t = useTranslation();
   const [isSaving, setIsSaving] = useState(false);
@@ -96,16 +96,21 @@ export function ControlPanel({
       <div style={titleStyle}>{t("panels.control.title")}</div>
 
       {showName && (
-        <TextField
-          label={t("panels.control.nameLabel")}
-          value={name}
-          onChange={setName}
-          placeholder={t("panels.control.namePlaceholder")}
-        />
+        <fieldset
+          disabled={readOnly}
+          style={{ border: "none", margin: 0, padding: 0, minWidth: 0 }}
+        >
+          <TextField
+            label={t("panels.control.nameLabel")}
+            value={name}
+            onChange={setName}
+            placeholder={t("panels.control.namePlaceholder")}
+          />
+        </fieldset>
       )}
 
       <div style={actionsStyle}>
-        {showSaveButton && onSave && (
+        {showSaveButton && onSave && !readOnly && (
           <button
             style={isSaving || !isDirty ? saveButtonDisabledStyle : saveButtonStyle}
             onClick={handleSave}

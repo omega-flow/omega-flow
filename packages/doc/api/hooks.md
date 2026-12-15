@@ -428,6 +428,20 @@ function SelectionInfo() {
 
 ---
 
+## useFlowProps
+
+Interaction props for `<ReactFlow>` that follow the editor's mode. In
+read-only mode (`<WorkflowEditor readOnly>`) it returns
+`{ nodesDraggable: false, nodesConnectable: false, edgesReconnectable: false, deleteKeyCode: null }`;
+in edit mode `{}`, so it is always safe to spread.
+
+```tsx
+const flowProps = useFlowProps();
+<ReactFlow nodes={nodes} edges={edges} {...flowProps} />
+```
+
+See [Run View](/guide/run-view).
+
 ## Context Hook
 
 For advanced use cases, you can access the raw context:

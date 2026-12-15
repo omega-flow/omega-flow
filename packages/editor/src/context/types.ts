@@ -183,16 +183,72 @@ export interface WorkflowEditorActions {
 }
 
 /**
+ * Content shown as a small badge on nodes or edges (e.g. how many instances
+ * wait on a node, how many passed an edge): either a map from node / edge id
+ * to content, or a function returning the content for an id. `null`,
+ * `undefined` or `false` shows no badge.
+ */
+export type BadgeSource =
+  | Record<string, ReactNode>
+  | ((id: string) => ReactNode);
+
+/**
+ * The path one workflow run took, to highlight on the canvas (see
+ * `pathFromHistory` to build it from a context's history).
+ */
+export interface RunPathHighlight {
+  /** Nodes the run passed through (including the current one) */
+  visitedNodeIds: string[];
+  /** Edges the run followed */
+  visitedEdgeIds: string[];
+  /** Node the run waits on now; `null` when the run has ended */
+  currentNodeId: string | null;
+}
+
+/**
+ * View settings for showing a workflow rather than editing it, passed as
+ * props to `WorkflowEditor` and exposed on the context.
+ */
+export interface WorkflowEditorViewSettings {
+  /**
+   * Read-only mode: nodes cannot be moved, connected, added or deleted,
+   * panels show values without letting them be changed, and the workflow
+   * never becomes dirty. Selecting a node still works, so the detail panel
+   * can show its configuration. Spread `useFlowProps()` into `<ReactFlow>`
+   * so the canvas itself stops offering drag / connect / delete.
+   */
+  readOnly?: boolean;
+  /** Badges on nodes, by node id (see {@link BadgeSource}) */
+  nodeBadges?: BadgeSource;
+  /** Badges on edges, by edge id, painted as the edge label */
+  edgeBadges?: BadgeSource;
+  /**
+   * Path of one run to highlight: visited nodes and edges are emphasised,
+   * the rest dimmed, and the current node is marked.
+   */
+  highlightPath?: RunPathHighlight | null;
+}
+
+/**
  * Complete context value combining state and actions
  */
 export interface WorkflowEditorContextValue
   extends WorkflowEditorState,
-    WorkflowEditorActions {}
+    WorkflowEditorActions {
+  /** Whether the editor is read-only (see {@link WorkflowEditorViewSettings.readOnly}) */
+  readOnly: boolean;
+  /** See {@link WorkflowEditorViewSettings.nodeBadges} */
+  nodeBadges?: BadgeSource;
+  /** See {@link WorkflowEditorViewSettings.edgeBadges} */
+  edgeBadges?: BadgeSource;
+  /** See {@link WorkflowEditorViewSettings.highlightPath} */
+  highlightPath?: RunPathHighlight | null;
+}
 
 /**
  * Props for the WorkflowEditor component
  */
-export interface WorkflowEditorProps {
+export interface WorkflowEditorProps extends WorkflowEditorViewSettings {
   children: ReactNode;
   /** Initial workflow to load */
   workflow?: Workflow;

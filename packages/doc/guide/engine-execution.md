@@ -528,12 +528,19 @@ The `history` array tracks all state transitions:
 ```typescript
 interface WorkflowHistoryItem {
   time: number;                 // Timestamp (ms)
-  type: "started" | "step" | "completed" | "ended";
+  type: "started" | "step" | "completed" | "ended" | "outcome";
   fromNodeId?: string | null;
   toNodeId?: string | null;
   reason?: string;              // Why the instance was ended (`ended` only)
+  eventId?: string;             // Event processed when the item was recorded
+  eventType?: string;
+  outcome?: NodeOutcome;        // What the node at fromNodeId reported
 }
 ```
+
+Nodes report outcomes (condition branch, action result, trigger vs timeout)
+with `reportOutcome`; the history can be capped with `maxHistoryItems`. See
+[Run History](./run-history).
 
 ## Orphaned instances and ending instances
 

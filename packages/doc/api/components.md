@@ -23,6 +23,10 @@ interface WorkflowEditorProps {
   onDirtyChange?: (isDirty: boolean) => void;
   translationFn?: TranslationFunction;
   translations?: TranslationDictionary;
+  readOnly?: boolean;
+  nodeBadges?: BadgeSource;
+  edgeBadges?: BadgeSource;
+  highlightPath?: RunPathHighlight | null;
 }
 ```
 
@@ -35,6 +39,10 @@ interface WorkflowEditorProps {
 | `onDirtyChange` | `(isDirty: boolean) => void` | Called when dirty state changes |
 | `translationFn` | `TranslationFunction` | Custom translation function; replaces the built-in resolver (see [Localization](/guide/localization)) |
 | `translations` | `TranslationDictionary` | Flat dictionary merged over the default English strings; ignored when `translationFn` is set |
+| `readOnly` | `boolean` | Show the workflow without letting it be changed (see [Run View](/guide/run-view)) |
+| `nodeBadges` | `BadgeSource` | Badges on nodes: `Record<nodeId, ReactNode>` or `(nodeId) => ReactNode` |
+| `edgeBadges` | `BadgeSource` | Badges on edges, painted as the edge label |
+| `highlightPath` | `RunPathHighlight \| null` | Path of one run to highlight; build it with `pathFromHistory` |
 
 ### Usage
 

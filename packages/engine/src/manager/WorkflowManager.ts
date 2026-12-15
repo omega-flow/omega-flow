@@ -170,6 +170,15 @@ export interface WorkflowManagerConfig {
   lifecycleHooks?:
     | LifecycleHooks
     | ((context: NodeServicesContext) => LifecycleHooks);
+  /**
+   * Cap on the number of history items kept per instance. A long-running
+   * instance (e.g. a loop, or a node that reports many `outcome` items) would
+   * otherwise grow its context without bound, and persistent backends have
+   * item size limits (DynamoDB: 400 KB). When the cap is reached the first
+   * (`started`) item is kept and the oldest items after it are dropped;
+   * `context.historyDropped` counts them. Unset or `0`: no cap (default).
+   */
+  maxHistoryItems?: number;
 }
 
 /**
@@ -293,6 +302,8 @@ export class WorkflowManager {
   private lifecycleHooks?:
     | LifecycleHooks
     | ((context: NodeServicesContext) => LifecycleHooks);
+  /** See {@link WorkflowManagerConfig.maxHistoryItems} */
+  private maxHistoryItems?: number;
 
   /**
    * Creates a new WorkflowManager instance.
@@ -309,6 +320,7 @@ export class WorkflowManager {
     this.nodeServices = config.nodeServices;
     this.scopeExtensions = config.scopeExtensions;
     this.lifecycleHooks = config.lifecycleHooks;
+    this.maxHistoryItems = config.maxHistoryItems;
   }
 
   /**
@@ -332,6 +344,7 @@ export class WorkflowManager {
       this.buildNodeServices(context, logger),
       {
         scopeExtensions,
+        ...(this.maxHistoryItems ? { maxHistoryItems: this.maxHistoryItems } : {}),
         ...(beforeStart
           ? {
               startGate: async (event: Event) =>
@@ -390,7 +403,8 @@ export class WorkflowManager {
 
   /**
    * Fire the notification hooks for what one event did to an instance: the
-   * history items it appended (from `historyFrom` on), in order. Called
+   * history items it appended (`historyFrom` = items recorded before it,
+   * dropped ones included), in order. Called
    * after the context is persisted.
    */
   private async emitLifecycle(
@@ -408,7 +422,12 @@ export class WorkflowManager {
       workflowDef.flow.nodes.find((n) => n.id === id)?.type;
     const payloadBase = { ...base, instanceId: context.instanceId };
 
-    for (const item of (context.history ?? []).slice(historyFrom)) {
+    // historyFrom counts every item recorded before this event, dropped ones
+    // included, so the new items are found even after the cap dropped some.
+    const history = context.history ?? [];
+    const newCount =
+      history.length + (context.historyDropped ?? 0) - historyFrom;
+    for (const item of history.slice(Math.max(0, history.length - newCount))) {
       if (item.type === "started") {
         await this.callHook(
           "onInstanceStarted",
@@ -437,6 +456,7 @@ export class WorkflowManager {
             ...(edge ? { edgeId: edge.id } : {}),
             ...(edge?.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
             time: item.time,
+            ...(item.outcome ? { outcome: item.outcome } : {}),
           },
           logger
         );
@@ -453,6 +473,7 @@ export class WorkflowManager {
             lastNodeId: item.fromNodeId ?? null,
             startedAt: context.startedAt,
             endedAt: item.time,
+            ...(item.outcome ? { outcome: item.outcome } : {}),
             context,
           },
           logger
@@ -885,7 +906,8 @@ export class WorkflowManager {
       return;
     }
 
-    const historyFrom = context.history?.length ?? 0;
+    const historyFrom =
+      (context.history?.length ?? 0) + (context.historyDropped ?? 0);
     const workflow = this.createWorkflowModel(
       workflowDef,
       servicesContext,
@@ -1187,7 +1209,8 @@ export class WorkflowManager {
       return false;
     }
 
-    const historyFrom = context.history?.length ?? 0;
+    const historyFrom =
+      (context.history?.length ?? 0) + (context.historyDropped ?? 0);
     const workflow = this.createWorkflowModel(
       workflowDef,
       servicesContext,
@@ -1308,6 +1331,8 @@ export class WorkflowManager {
           fromNodeId: context.currentNodeId,
           toNodeId: null,
           reason,
+          eventId: event.id,
+          eventType: event.type,
         },
       ],
     };

@@ -162,6 +162,8 @@ interface DynamoDBWorkflowMemoryConfig {
   tableName: string;
   gsiName?: string;  // default: "domain-subjectId-index"
   workflowIndexName?: string; // optional domainWorkflow/startedAt GSI (0.5.0)
+  completedTtlSeconds?: number; // expire completed contexts via DynamoDB TTL
+  ttlAttributeName?: string;    // default: "expiresAt"
 }
 ```
 
@@ -171,6 +173,38 @@ interface DynamoDBWorkflowMemoryConfig {
 | `tableName` | Yes | Name of the contexts table |
 | `gsiName` | No | Name of the `domain`/`subjectId` GSI (default: `"domain-subjectId-index"`) |
 | `workflowIndexName` | No | Name of the optional `domainWorkflow`/`startedAt` GSI. Set it only once the index exists and is backfilled; without it, workflow queries fall back to reading the domain partition |
+| `completedTtlSeconds` | No | Retention of completed instances; see [Retention](#retention-of-completed-instances) |
+| `ttlAttributeName` | No | TTL attribute written for completed contexts (default: `"expiresAt"`) |
+
+### Retention of completed instances
+
+With `completedTtlSeconds` set, every save of a completed context
+(`isCompleted: true`) writes the TTL attribute (`expiresAt` by default) as
+epoch **seconds** `now + completedTtlSeconds`. Active contexts never get it.
+Enable TTL on the contexts table for that attribute:
+
+```bash
+aws dynamodb update-time-to-live --table-name <contexts-table> \
+  --time-to-live-specification "Enabled=true, AttributeName=expiresAt"
+```
+
+```typescript
+new DynamoDBWorkflowMemory({
+  client,
+  tableName: "workflow-contexts",
+  completedTtlSeconds: 180 * 24 * 3600, // keep completed runs for 180 days
+});
+```
+
+Notes:
+
+- DynamoDB deletes expired items in the background, usually within a few
+  days of expiry; reads may still return them until then.
+- Contexts completed before the option was set have no TTL attribute and are
+  kept until saved again or backfilled (set the attribute from `updatedAt`).
+- A removed context no longer counts for `one_time` / `every_rematch`
+  frequency rules, so a `one_time` workflow may start again for that subject
+  after the retention period.
 
 ### Table Schema
 

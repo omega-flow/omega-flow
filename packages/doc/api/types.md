@@ -212,6 +212,7 @@ interface Context {
   triggerEvent?: Event;
   subscriptions?: ContextSubscription[];
   endReason?: string;
+  historyDropped?: number;
 }
 ```
 
@@ -230,6 +231,7 @@ Execution state for a workflow instance.
 | `triggerEvent` | `Event` | The event that started this instance — captured when the start node fires, used e.g. to resolve subscription match templates |
 | `subscriptions` | `ContextSubscription[]` | Active [event subscriptions](/guide/event-subscriptions) held by this instance; managed by the `WorkflowManager` |
 | `endReason` | `string` | Set when the instance was ended without running to its end: `"orphaned"` (its node was deleted) or the host's reason (see [Ending instances](/guide/engine-execution#orphaned-instances-and-ending-instances)) |
+| `historyDropped` | `number` | History items dropped by `maxHistoryItems` (absent when none) |
 
 ---
 
@@ -270,22 +272,45 @@ Flexible key-value storage for node state.
 ```typescript
 interface WorkflowHistoryItem {
   time: number;
-  type: "started" | "step" | "completed" | "ended";
+  type: "started" | "step" | "completed" | "ended" | "outcome";
   fromNodeId?: string | null;
   toNodeId?: string | null;
   reason?: string;
+  eventId?: string;
+  eventType?: string;
+  outcome?: NodeOutcome;
 }
 ```
 
-A record of workflow execution events.
+A record of workflow execution events. See [Run History](/guide/run-history).
 
 | Property | Type | Description |
 |----------|------|-------------|
 | `time` | `number` | When this occurred |
-| `type` | `"started" \| "step" \| "completed" \| "ended"` | Type of history event; `ended` = ended where it stood (orphaned or by the host) |
+| `type` | `"started" \| "step" \| "completed" \| "ended" \| "outcome"` | Type of history event; `ended` = ended where it stood (orphaned or by the host); `outcome` = the node reported an outcome but the instance stayed on it |
 | `fromNodeId` | `string \| null` | Source node |
 | `toNodeId` | `string \| null` | Destination node |
 | `reason` | `string` | Why the instance was ended (`ended` only) |
+| `eventId` | `string` | Id of the event processed when the item was recorded |
+| `eventType` | `string` | Type of that event |
+| `outcome` | `NodeOutcome` | What the node at `fromNodeId` reported doing |
+
+---
+
+### NodeOutcome
+
+```typescript
+interface NodeOutcome {
+  branch?: string;
+  result?: "done" | "failed" | "skipped" | "declined" | string;
+  reason?: string;
+  data?: Record<string, unknown>;
+}
+```
+
+Reported by a node via `NodeModel.reportOutcome`. `branch` is the source handle
+taken (`"true"`/`"false"`, `"trigger"`/`"timeout"`); `result` the result of its
+work; `reason` a short machine-readable reason; `data` small host details.
 
 ---
 

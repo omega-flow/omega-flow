@@ -74,6 +74,7 @@ export default class ConditionModel extends NodeModel {
    */
   async nextNode(_event: Event): Promise<NodeModel | null> {
     const conditionTrue = this.getState().conditionResult;
+    this.reportOutcome({ branch: conditionTrue ? "true" : "false" });
     if (conditionTrue) {
       return this.getTargetNodeFromSourceHandle("true");
     } else {

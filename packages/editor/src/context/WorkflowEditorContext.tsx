@@ -278,7 +278,11 @@ export function WorkflowEditorProvider({
   nodeTypes,
   onWorkflowChange,
   onDirtyChange,
-}: WorkflowEditorProps) {
+  readOnly = false,
+  nodeBadges,
+  edgeBadges,
+  highlightPath,
+}: Omit<WorkflowEditorProps, "translationFn" | "translations">) {
   const [state, dispatch] = useReducer(
     reducer,
     { workflow, nodeTypes },
@@ -330,6 +334,7 @@ export function WorkflowEditorProvider({
 
   const addNode = useCallback(
     (type: string, position: { x: number; y: number }) => {
+      if (readOnly) return;
       const nodeTypeDef = state.nodeTypes.get(type);
       if (!nodeTypeDef) {
         console.warn(`Unknown node type: ${type}`);
@@ -350,26 +355,32 @@ export function WorkflowEditorProvider({
 
       dispatch({ type: "ADD_NODE", payload: newNode });
     },
-    [state.nodeTypes, state.nodes]
+    [state.nodeTypes, state.nodes, readOnly]
   );
 
   const updateNode = useCallback(
     (nodeId: string, data: Record<string, unknown>) => {
+      if (readOnly) return;
       dispatch({ type: "UPDATE_NODE", payload: { nodeId, data } });
     },
-    []
+    [readOnly]
   );
 
   const updateNodePosition = useCallback(
     (nodeId: string, position: { x: number; y: number }) => {
+      if (readOnly) return;
       dispatch({ type: "UPDATE_NODE_POSITION", payload: { nodeId, position } });
     },
-    []
+    [readOnly]
   );
 
-  const removeNode = useCallback((nodeId: string) => {
-    dispatch({ type: "REMOVE_NODE", payload: nodeId });
-  }, []);
+  const removeNode = useCallback(
+    (nodeId: string) => {
+      if (readOnly) return;
+      dispatch({ type: "REMOVE_NODE", payload: nodeId });
+    },
+    [readOnly]
+  );
 
   const selectNode = useCallback((nodeId: string | null) => {
     dispatch({ type: "SELECT_NODE", payload: nodeId });
@@ -382,6 +393,7 @@ export function WorkflowEditorProvider({
       sourceHandle?: string;
       targetHandle?: string;
     }) => {
+      if (readOnly) return;
       const newEdge: Edge = {
         id: generateEdgeId(connection.source, connection.target),
         source: connection.source,
@@ -392,20 +404,32 @@ export function WorkflowEditorProvider({
 
       dispatch({ type: "ADD_EDGE", payload: newEdge });
     },
-    []
+    [readOnly]
   );
 
-  const removeEdge = useCallback((edgeId: string) => {
-    dispatch({ type: "REMOVE_EDGE", payload: edgeId });
-  }, []);
+  const removeEdge = useCallback(
+    (edgeId: string) => {
+      if (readOnly) return;
+      dispatch({ type: "REMOVE_EDGE", payload: edgeId });
+    },
+    [readOnly]
+  );
 
-  const setName = useCallback((name: string) => {
-    dispatch({ type: "SET_NAME", payload: name });
-  }, []);
+  const setName = useCallback(
+    (name: string) => {
+      if (readOnly) return;
+      dispatch({ type: "SET_NAME", payload: name });
+    },
+    [readOnly]
+  );
 
-  const setOptions = useCallback((options: WorkflowOptions) => {
-    dispatch({ type: "SET_OPTIONS", payload: options });
-  }, []);
+  const setOptions = useCallback(
+    (options: WorkflowOptions) => {
+      if (readOnly) return;
+      dispatch({ type: "SET_OPTIONS", payload: options });
+    },
+    [readOnly]
+  );
 
   const registerNodeType = useCallback((definition: NodeTypeDefinition) => {
     dispatch({ type: "REGISTER_NODE_TYPE", payload: definition });
@@ -417,13 +441,28 @@ export function WorkflowEditorProvider({
     dispatch({ type: "MARK_CLEAN" });
   }, []);
 
-  const onNodesChange = useCallback((changes: unknown[]) => {
-    dispatch({ type: "APPLY_NODE_CHANGES", payload: changes as NodeChange[] });
-  }, []);
+  const onNodesChange = useCallback(
+    (changes: unknown[]) => {
+      // Read-only: keep view bookkeeping (selection, measuring), drop edits.
+      const applied = readOnly
+        ? (changes as NodeChange[]).filter((c) => !isEditNodeChange(c))
+        : (changes as NodeChange[]);
+      if (applied.length === 0) return;
+      dispatch({ type: "APPLY_NODE_CHANGES", payload: applied });
+    },
+    [readOnly]
+  );
 
-  const onEdgesChange = useCallback((changes: unknown[]) => {
-    dispatch({ type: "APPLY_EDGE_CHANGES", payload: changes as EdgeChange[] });
-  }, []);
+  const onEdgesChange = useCallback(
+    (changes: unknown[]) => {
+      const applied = readOnly
+        ? (changes as EdgeChange[]).filter((c) => c.type === "select")
+        : (changes as EdgeChange[]);
+      if (applied.length === 0) return;
+      dispatch({ type: "APPLY_EDGE_CHANGES", payload: applied });
+    },
+    [readOnly]
+  );
 
   const onConnect = useCallback(
     (connection: unknown) => {
@@ -451,6 +490,11 @@ export function WorkflowEditorProvider({
       selectedNodeId: state.selectedNodeId,
       isDirty: state.isDirty,
       nodeTypes: state.nodeTypes,
+      // View settings
+      readOnly,
+      nodeBadges,
+      edgeBadges,
+      highlightPath,
       // Actions
       loadWorkflow,
       resetWorkflow,
@@ -472,6 +516,10 @@ export function WorkflowEditorProvider({
     }),
     [
       state,
+      readOnly,
+      nodeBadges,
+      edgeBadges,
+      highlightPath,
       loadWorkflow,
       resetWorkflow,
       addNode,
