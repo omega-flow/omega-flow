@@ -28,6 +28,13 @@ const titleStyle: React.CSSProperties = {
   letterSpacing: "0.5px",
 };
 
+const fieldsetStyle: React.CSSProperties = {
+  border: "none",
+  margin: 0,
+  padding: 0,
+  minWidth: 0,
+};
+
 /**
  * Panel for editing workflow options like frequency.
  */
@@ -36,7 +43,7 @@ export function OptionsPanel({
   showFrequency = true,
   customOptions,
 }: OptionsPanelProps) {
-  const { options, setOptions } = useWorkflowEditorContext();
+  const { options, setOptions, readOnly } = useWorkflowEditorContext();
   const t = useTranslation();
 
   const frequencyOptions = [
@@ -73,6 +80,7 @@ export function OptionsPanel({
     <div style={panelStyle} className={className}>
       <div style={titleStyle}>{t("panels.options.title")}</div>
 
+      <fieldset disabled={readOnly} style={fieldsetStyle}>
       {showFrequency && (
         <FieldGroup label={t("panels.options.frequencyGroup")}>
           <SelectField
@@ -96,6 +104,7 @@ export function OptionsPanel({
       )}
 
       {customOptions}
+      </fieldset>
     </div>
   );
 }

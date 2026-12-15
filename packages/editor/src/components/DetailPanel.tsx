@@ -1,3 +1,4 @@
+import { useWorkflowEditorContext } from "../context/WorkflowEditorContext";
 import React, { useEffect, useState } from "react";
 import { useSelectedNode } from "../hooks/useSelectedNode";
 import { useTranslation } from "../i18n";
@@ -100,6 +101,13 @@ const deleteButtonStyle: React.CSSProperties = {
   cursor: "pointer",
 };
 
+const fieldsetStyle: React.CSSProperties = {
+  border: "none",
+  margin: 0,
+  padding: 0,
+  minWidth: 0,
+};
+
 /**
  * Panel for editing the properties of the selected node.
  *
@@ -119,6 +127,7 @@ export function DetailPanel({
   const { selectedNode, nodeType, updateSelectedNode, removeSelectedNode } =
     useSelectedNode();
   const t = useTranslation();
+  const { readOnly } = useWorkflowEditorContext();
   // null = not editing; string = in-progress edit value
   const [editingName, setEditingName] = useState<string | null>(null);
   const [headerHovered, setHeaderHovered] = useState(false);
@@ -179,6 +188,7 @@ export function DetailPanel({
           ) : (
             <div style={nameRowStyle}>
               <span style={nodeNameStyle}>{displayName}</span>
+              {!readOnly && (
               <button
                 type="button"
                 title={t("panels.detail.renameTitle")}
@@ -190,24 +200,31 @@ export function DetailPanel({
               >
                 ✎
               </button>
+              )}
             </div>
           )}
           {showNodeType && <div style={nodeTypeStyle}>{nodeType.label}</div>}
           {showNodeId && <div style={nodeIdStyle}>{selectedNode.id}</div>}
         </div>
-        <button
-          style={deleteButtonStyle}
-          onClick={removeSelectedNode}
-          title={t("panels.detail.deleteTitle")}
-        >
-          {t("panels.detail.delete")}
-        </button>
+        {!readOnly && (
+          <button
+            style={deleteButtonStyle}
+            onClick={removeSelectedNode}
+            title={t("panels.detail.deleteTitle")}
+          >
+            {t("panels.detail.delete")}
+          </button>
+        )}
       </div>
 
-      <DetailComponent
-        node={selectedNode}
-        onChange={(data) => updateSelectedNode(data)}
-      />
+      {/* Read-only: a disabled fieldset disables every native control of the
+          node's detail editor; updates are ignored by the context anyway. */}
+      <fieldset disabled={readOnly} style={fieldsetStyle}>
+        <DetailComponent
+          node={selectedNode}
+          onChange={(data) => updateSelectedNode(data)}
+        />
+      </fieldset>
     </div>
   );
 }

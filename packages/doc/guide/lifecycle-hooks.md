@@ -127,6 +127,7 @@ interface InstanceStepPayload extends InstanceHookBase {
   edgeId?: string;        // when exactly one edge connects the two nodes
   sourceHandle?: string;  // of that edge, e.g. "true" / "false"
   time: number;           // as recorded in the history
+  outcome?: NodeOutcome;  // what fromNodeId reported (see Run History)
 }
 
 interface InstanceEndedPayload extends InstanceHookBase {
@@ -134,6 +135,7 @@ interface InstanceEndedPayload extends InstanceHookBase {
   lastNodeId: string | null;    // the node the instance was on
   startedAt: number;
   endedAt: number;
+  outcome?: NodeOutcome;        // what the last node reported (completed only)
   context: Context;             // the final, saved context
 }
 ```

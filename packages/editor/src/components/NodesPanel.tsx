@@ -1,3 +1,4 @@
+import { useWorkflowEditorContext } from "../context/WorkflowEditorContext";
 import React from "react";
 import { useNodeRegistry } from "../hooks/useNodeRegistry";
 import { useDragAndDrop } from "../hooks/useDragAndDrop";
@@ -124,10 +125,14 @@ export function NodesPanel({
   const { nodeTypesList } = useNodeRegistry();
   const { onDragStart } = useDragAndDrop();
   const t = useTranslation();
+  const { readOnly } = useWorkflowEditorContext();
 
   const filteredNodeTypes = filter
     ? nodeTypesList.filter(filter)
     : nodeTypesList;
+
+  // Nothing can be added in read-only mode
+  if (readOnly) return null;
 
   return (
     <div style={panelStyle} className={className}>

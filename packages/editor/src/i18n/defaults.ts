@@ -26,6 +26,9 @@ export const defaultTranslations: TranslationDictionary = {
   "panels.detail.deleteTitle": "Delete node",
   "panels.detail.renameTitle": "Rename node",
 
+  // ── Run view (read-only) ───────────────────────────────────
+  "nodes.run.current": "Waiting here",
+
   // ── Nodes Panel ────────────────────────────────────────────
   "panels.nodes.title": "Nodes",
 

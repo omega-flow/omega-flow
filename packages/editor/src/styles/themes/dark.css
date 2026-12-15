@@ -78,4 +78,10 @@
   --of-field-border: #4B5563;
   --of-field-label-color: #E5E7EB;
   --of-field-hint-color: #9CA3AF;
+
+  /* Run path and badges */
+  --of-path-color: #60A5FA;
+  --of-path-current-color: #FBBF24;
+  --of-badge-bg: #E5E7EB;
+  --of-badge-color: #111827;
 }

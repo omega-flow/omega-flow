@@ -170,4 +170,15 @@
   --of-button-danger-color: var(--of-color-status-error);
   --of-button-radius: var(--of-radius-md);
   --of-button-padding: 8px 16px;
+
+  /* Run path (read-only run view: visited nodes/edges, current node) */
+  --of-path-color: #2563EB;
+  --of-path-current-color: #D97706;
+  --of-path-dimmed-opacity: 0.4;
+  --of-path-edge-width: 2.5px;
+
+  /* Badges on nodes and edges (counts, statuses) */
+  --of-badge-bg: #111827;
+  --of-badge-color: #FFFFFF;
+  --of-badge-font-size: 10px;
 }

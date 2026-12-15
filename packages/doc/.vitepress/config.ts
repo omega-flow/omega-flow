@@ -37,6 +37,7 @@ export default defineConfig({
             { text: 'Event Subscriptions', link: '/guide/event-subscriptions' },
             { text: 'Lifecycle Hooks', link: '/guide/lifecycle-hooks' },
             { text: 'Instance Queries', link: '/guide/instance-queries' },
+            { text: 'Run History', link: '/guide/run-history' },
             { text: 'Custom Nodes (Engine)', link: '/guide/engine-custom-nodes' }
           ]
         },
@@ -52,6 +53,7 @@ export default defineConfig({
             { text: 'Editor Setup', link: '/guide/editor-setup' },
             { text: 'Theming', link: '/guide/theming' },
             { text: 'Localization', link: '/guide/localization' },
+            { text: 'Run View (read-only)', link: '/guide/run-view' },
             { text: 'Custom Nodes (Editor)', link: '/guide/custom-nodes' }
           ]
         }
@@ -86,7 +88,8 @@ export default defineConfig({
             { text: 'useEdges', link: '/api/hooks#useedges' },
             { text: 'useNodeRegistry', link: '/api/hooks#usenoderegistry' },
             { text: 'useDragAndDrop', link: '/api/hooks#usedraganddrop' },
-            { text: 'useSelectedNode', link: '/api/hooks#useselectednode' }
+            { text: 'useSelectedNode', link: '/api/hooks#useselectednode' },
+            { text: 'useFlowProps', link: '/api/hooks#useflowprops' }
           ]
         },
         {

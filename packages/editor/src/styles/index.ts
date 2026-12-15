@@ -66,6 +66,21 @@ export const themeVars = {
     bg: "var(--of-edge-label-bg, #fff)",
   },
 
+  // Run path highlight (read-only run view)
+  path: {
+    color: "var(--of-path-color, #2563EB)",
+    current: "var(--of-path-current-color, #D97706)",
+    dimmedOpacity: "var(--of-path-dimmed-opacity, 0.4)",
+    edgeWidth: "var(--of-path-edge-width, 2.5px)",
+  },
+
+  // Badges on nodes and edges
+  badge: {
+    bg: "var(--of-badge-bg, #111827)",
+    color: "var(--of-badge-color, #FFFFFF)",
+    fontSize: "var(--of-badge-font-size, 10px)",
+  },
+
   // Spacing
   spacing: {
     1: "var(--of-spacing-1, 4px)",

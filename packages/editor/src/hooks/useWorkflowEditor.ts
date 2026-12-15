@@ -19,6 +19,7 @@ export function useWorkflowEditor() {
       ? context.nodes.find((n) => n.id === context.selectedNodeId) ?? null
       : null,
     selectedNodeId: context.selectedNodeId,
+    readOnly: context.readOnly,
 
     // Actions
     loadWorkflow: context.loadWorkflow,
