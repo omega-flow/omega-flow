@@ -48,6 +48,14 @@ export interface WorkflowModelOptions {
   startGate?: (
     event: Event
   ) => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * Cap on the number of history items kept on the context. When a new item
+   * would exceed it, the oldest items after the first (`started`) one are
+   * dropped and counted in `Context.historyDropped`. Unset or `0`: no cap.
+   *
+   * The WorkflowManager fills this from `WorkflowManagerConfig.maxHistoryItems`.
+   */
+  maxHistoryItems?: number;
 }
 
 /**
@@ -152,6 +160,12 @@ class WorkflowModel {
   /** See {@link WorkflowModelOptions.startGate} */
   #startGate?: WorkflowModelOptions["startGate"];
 
+  /** See {@link WorkflowModelOptions.maxHistoryItems} */
+  #maxHistoryItems = 0;
+
+  /** History items dropped by the cap, see {@link Context.historyDropped} */
+  historyDropped = 0;
+
   /**
    * Set when {@link WorkflowModelOptions.startGate} refused the start: the
    * gate's reason. The instance did not start and should not be persisted.
@@ -183,6 +197,7 @@ class WorkflowModel {
 
     this.workflow = workflow;
     this.#startGate = options?.startGate;
+    this.#maxHistoryItems = Math.max(0, Math.floor(options?.maxHistoryItems ?? 0));
 
     // Own the instance descriptor: the host may pass domain/subjectId (the
     // manager does), the ids below are always ours.
@@ -292,6 +307,7 @@ class WorkflowModel {
 
     // Setting current history
     this.history = context.history || [];
+    this.historyDropped = context.historyDropped ?? 0;
 
     // Restore instanceId and startedAt from context
     this.instanceId = context.instanceId;
@@ -330,6 +346,7 @@ class WorkflowModel {
       version: this.version,
       triggerEvent: this.triggerEvent,
       subscriptions: this.subscriptions,
+      ...(this.historyDropped ? { historyDropped: this.historyDropped } : {}),
     };
   }
 
@@ -436,6 +453,7 @@ class WorkflowModel {
 
     // If node doesn't accept or isn't finished, set status to waiting and return
     if (!processed) {
+      this.#recordOutcome(currentNode, event);
       this.#clearTriggerCandidate();
       this.status = WorkflowStatus.Waiting;
       return;
@@ -449,6 +467,7 @@ class WorkflowModel {
     // If the next node is the same as the current node, we're done with this event
     // TODO: Should this works? If node is not accepting event it returns early, but when it accept it should move to next node
     if (currentNode.equals(nextNode)) {
+      this.#recordOutcome(currentNode, event);
       this.#clearTriggerCandidate();
       this.status = WorkflowStatus.Waiting;
       return;
@@ -462,6 +481,7 @@ class WorkflowModel {
         const refusal = await this.#startGate(event);
         if (refusal != null) {
           this.startRefusal = refusal;
+          currentNode.takeOutcome();
           this.#clearTriggerCandidate();
           this.status = WorkflowStatus.Waiting;
           return;
@@ -546,11 +566,15 @@ class WorkflowModel {
     this.#triggerCandidate = undefined;
     this.#refreshInstanceInfo();
     // History
-    this.history.push({
+    const outcome = this.currentNode?.takeOutcome();
+    this.#pushHistory({
       time: Date.now(),
       type: "started",
       fromNodeId: null,
       toNodeId: this.currentNode && this.currentNode.getId(),
+      eventId: event.id,
+      eventType: event.type,
+      ...(outcome ? { outcome } : {}),
     });
     this.#log("instance.started", {
       nodeId: this.currentNode && this.currentNode.getId(),
@@ -566,12 +590,16 @@ class WorkflowModel {
    */
   #moveToNode(nextNode: NodeModel, event: Event) {
     const fromNodeId = this.currentNode && this.currentNode.getId();
+    const outcome = this.currentNode?.takeOutcome();
     // History
-    this.history.push({
+    this.#pushHistory({
       time: Date.now(),
       type: "step",
       fromNodeId,
       toNodeId: nextNode.getId(),
+      eventId: event.id,
+      eventType: event.type,
+      ...(outcome ? { outcome } : {}),
     });
     this.currentNode = nextNode;
     this.#log("instance.step", {
@@ -589,12 +617,16 @@ class WorkflowModel {
    */
   #completeWorkflow(event: Event) {
     const fromNodeId = this.currentNode && this.currentNode.getId();
+    const outcome = this.currentNode?.takeOutcome();
     // History
-    this.history.push({
+    this.#pushHistory({
       time: Date.now(),
       type: "completed",
       fromNodeId,
       toNodeId: null,
+      eventId: event.id,
+      eventType: event.type,
+      ...(outcome ? { outcome } : {}),
     });
     this.status = WorkflowStatus.Completed;
     this.#log("instance.completed", {
@@ -602,6 +634,46 @@ class WorkflowModel {
       eventId: event.id,
       eventType: event.type,
     });
+  }
+
+  /**
+   * Records an `outcome` history item when the node reported an outcome for
+   * an event it did not move on from (e.g. a declined action). Nothing is
+   * recorded for a node that reported nothing, so ignored events leave no
+   * trace. Not recorded before the instance has started.
+   */
+  #recordOutcome(node: NodeModel, event: Event) {
+    const outcome = node.takeOutcome();
+    if (!outcome || !this.triggerEvent) {
+      return;
+    }
+    this.#pushHistory({
+      time: Date.now(),
+      type: "outcome",
+      fromNodeId: node.getId(),
+      toNodeId: node.getId(),
+      eventId: event.id,
+      eventType: event.type,
+      outcome,
+    });
+  }
+
+  /**
+   * Appends a history item, keeping the history within the cap: the first
+   * item is always kept, the oldest after it are dropped and counted.
+   */
+  #pushHistory(item: WorkflowHistoryItem) {
+    this.history.push(item);
+    const max = this.#maxHistoryItems;
+    if (max > 0 && this.history.length > max) {
+      const drop = this.history.length - max;
+      if (max === 1) {
+        this.history.splice(0, drop);
+      } else {
+        this.history.splice(1, drop);
+      }
+      this.historyDropped += drop;
+    }
   }
 
   /**

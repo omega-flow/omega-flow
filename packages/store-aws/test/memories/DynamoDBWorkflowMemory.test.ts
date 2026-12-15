@@ -151,6 +151,53 @@ describe("DynamoDBWorkflowMemory", () => {
     });
   });
 
+  describe("saveContext retention (completedTtlSeconds)", () => {
+    const withTtl = (extra = {}) =>
+      new DynamoDBWorkflowMemory({
+        client: new DynamoDBClient({}),
+        tableName: TABLE,
+        completedTtlSeconds: 180 * 24 * 3600,
+        ...extra,
+      });
+
+    it("writes expiresAt = now + ttl on a completed context", async () => {
+      ddbMock.on(PutCommand).resolves({});
+      const before = Math.floor(Date.now() / 1000);
+      await withTtl().saveContext("acme", "wf-1", "user-1", {
+        ...sampleContext,
+        isCompleted: true,
+      });
+      const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
+      expect(item.expiresAt).toBeGreaterThanOrEqual(before + 180 * 24 * 3600);
+      expect(item.expiresAt).toBeLessThanOrEqual(before + 180 * 24 * 3600 + 5);
+    });
+
+    it("does not set it on an active context", async () => {
+      ddbMock.on(PutCommand).resolves({});
+      await withTtl().saveContext("acme", "wf-1", "user-1", sampleContext);
+      const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
+      expect(item).not.toHaveProperty("expiresAt");
+    });
+
+    it("uses a custom attribute name", async () => {
+      ddbMock.on(PutCommand).resolves({});
+      await withTtl({ ttlAttributeName: "ttl" }).saveContext("acme", "wf-1", "user-1", {
+        ...sampleContext,
+        isCompleted: true,
+      });
+      const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
+      expect(typeof item.ttl).toBe("number");
+      expect(item).not.toHaveProperty("expiresAt");
+    });
+
+    it("writes nothing without the option", async () => {
+      ddbMock.on(PutCommand).resolves({});
+      await memory.saveContext("acme", "wf-1", "user-1", { ...sampleContext, isCompleted: true });
+      const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
+      expect(item).not.toHaveProperty("expiresAt");
+    });
+  });
+
   describe("saveContext optimistic locking", () => {
     it("writes version=1 and guards a brand-new instance (expected version 0)", async () => {
       ddbMock.on(PutCommand).resolves({});

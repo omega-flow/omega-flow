@@ -1,4 +1,4 @@
-import type { Context, Event, Workflow } from "@omega-flow/types";
+import type { Context, Event, NodeOutcome, Workflow } from "@omega-flow/types";
 
 /**
  * Fields every lifecycle hook payload carries: which instance, of which
@@ -73,6 +73,8 @@ export interface InstanceStepPayload extends InstanceHookBase {
   sourceHandle?: string;
   /** When the transition happened (epoch ms), as recorded in the history */
   time: number;
+  /** What the node the instance left reported doing (see `NodeOutcome`) */
+  outcome?: NodeOutcome;
 }
 
 /**
@@ -93,6 +95,8 @@ export interface InstanceEndedPayload extends InstanceHookBase {
   startedAt: number;
   /** When the instance ended (epoch ms), as recorded in the history */
   endedAt: number;
+  /** What the last node reported doing, for a `completed` end */
+  outcome?: NodeOutcome;
   /** The final, persisted context */
   context: Context;
 }

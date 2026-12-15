@@ -25,17 +25,56 @@ export interface ContextSubscription {
   nodeId: string;
 }
 
+/**
+ * What a node did with the event it accepted (or declined), as reported by
+ * the node itself via `NodeModel.reportOutcome`. Recorded on the history item
+ * of the transition out of that node, or on an `outcome` item when the node
+ * reported an outcome but the instance stayed on it.
+ *
+ * Every field is optional and generic; hosts may report their own `result`
+ * values and small `data`.
+ */
+export interface NodeOutcome {
+  /**
+   * The output the node chose: the source handle of the edge it followed
+   * (`"true"` / `"false"` for a Condition, `"trigger"` / `"timeout"` for a
+   * TriggerOrTimeout), when the node has more than one.
+   */
+  branch?: string;
+  /**
+   * Result of the node's work, e.g. for an action: `done`, `failed`,
+   * `skipped` (nothing to do), `declined` (did not accept the event now and
+   * waits on the node to be retried). Hosts may use other values.
+   */
+  result?: "done" | "failed" | "skipped" | "declined" | (string & {});
+  /** Short machine-readable reason for the result (e.g. `limit_reached`) */
+  reason?: string;
+  /** Small host-specific details. Keep it small: it is stored per step. */
+  data?: Record<string, unknown>;
+}
+
 export interface WorkflowHistoryItem {
   time: number;
   /**
-   * `ended`: the instance was ended without running to the end of the graph —
-   * its node was deleted (`reason: "orphaned"`) or the host ended it.
+   * - `started`: the start node accepted the trigger event.
+   * - `step`: the instance moved from `fromNodeId` to `toNodeId`.
+   * - `completed`: the instance ran off the end of the graph at `fromNodeId`.
+   * - `ended`: the instance was ended without running to the end of the
+   *   graph — its node was deleted (`reason: "orphaned"`) or the host ended it.
+   * - `outcome`: the node at `fromNodeId` reported an outcome (e.g. a
+   *   declined action) but the instance stayed on it.
    */
-  type: "started" | "step" | "completed" | "ended";
+  type: "started" | "step" | "completed" | "ended" | "outcome";
   fromNodeId?: string | null;
   toNodeId?: string | null;
   /** Why the instance was ended (`type: "ended"` only) */
   reason?: string;
+  /** Id of the event processed when this item was recorded */
+  eventId?: string;
+  /** Type of the event processed when this item was recorded */
+  eventType?: string;
+  /** What the node at `fromNodeId` reported doing (see {@link NodeOutcome}) */
+  outcome?: NodeOutcome;
 }
 
 export interface Context {
@@ -72,6 +111,13 @@ export interface Context {
    * longer exists, otherwise the reason the host passed when ending it.
    */
   endReason?: string;
+  /**
+   * How many history items were dropped because the history reached the
+   * host's cap (`WorkflowManagerConfig.maxHistoryItems`). The first
+   * (`started`) item is always kept; the oldest items after it are dropped.
+   * Absent when nothing was dropped.
+   */
+  historyDropped?: number;
 }
 
 // Context schema definition
@@ -100,9 +146,14 @@ export const ContextSchema = {
           type: { type: "string" },
           fromNodeId: { type: ["string", "null"] },
           toNodeId: { type: ["string", "null"] },
+          reason: { type: "string" },
+          eventId: { type: "string" },
+          eventType: { type: "string" },
+          outcome: { type: "object" },
         },
       },
     },
+    historyDropped: { type: "number" },
     isCompleted: { type: "boolean" },
     startedAt: { type: "number" },
     version: { type: "number" },

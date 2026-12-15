@@ -130,6 +130,9 @@ export default class TriggerOrTimeoutModel extends WaitModel {
    */
   async nextNode(_event: Event): Promise<NodeModel | null> {
     const { resolvedBy } = this.getState();
+    if (resolvedBy) {
+      this.reportOutcome({ branch: resolvedBy });
+    }
     return this.getTargetNodeFromSourceHandle(resolvedBy);
   }
 }

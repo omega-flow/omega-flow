@@ -2,6 +2,7 @@ import {
   type Node,
   type Event,
   type Context,
+  type NodeOutcome,
   type StateFieldDefinition,
   type StateFieldsDeclaration,
   resolveStateFields,
@@ -287,6 +288,44 @@ class NodeModel {
       ...this.state,
       ...changes,
     };
+  }
+
+  /** Outcome reported for the event being processed, see {@link reportOutcome} */
+  #outcome: NodeOutcome | undefined;
+
+  /**
+   * Reports what this node did with the event it is processing, for the run
+   * history (see {@link NodeOutcome}). Call it from `acceptEvent` or
+   * `nextNode`; later calls for the same event merge into earlier ones.
+   *
+   * The workflow records it on the history item of the transition out of
+   * this node. When the node does not accept the event (or accepts it and
+   * stays), a reported outcome is still recorded, as an `outcome` item — e.g.
+   * an action that declines an event and waits to be retried.
+   *
+   * The outcome is not part of the node's persisted state.
+   * @param outcome - What the node did
+   */
+  reportOutcome(outcome: NodeOutcome) {
+    this.#outcome = { ...(this.#outcome ?? {}), ...outcome };
+  }
+
+  /**
+   * Returns the outcome reported for the current event, if any, without
+   * clearing it.
+   */
+  peekOutcome(): NodeOutcome | undefined {
+    return this.#outcome;
+  }
+
+  /**
+   * Returns and clears the outcome reported for the current event. Called by
+   * the workflow when it records the history item.
+   */
+  takeOutcome(): NodeOutcome | undefined {
+    const outcome = this.#outcome;
+    this.#outcome = undefined;
+    return outcome;
   }
 
   /**

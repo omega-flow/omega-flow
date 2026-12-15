@@ -45,6 +45,23 @@ export interface DynamoDBWorkflowMemoryConfig {
    * again or backfilled; see the store-aws docs for the table change.
    */
   workflowIndexName?: string;
+  /**
+   * Retention of completed instances, in seconds. When set, every save of a
+   * completed context (`isCompleted: true`) writes {@link ttlAttributeName}
+   * as epoch seconds `now + completedTtlSeconds`, so DynamoDB TTL removes the
+   * item once that time passes (enable TTL on the table for that attribute).
+   * Active contexts never get the attribute. Unset: contexts are kept forever.
+   *
+   * Note: a removed context no longer counts for `one_time` /
+   * `every_rematch` frequency rules, so a `one_time` workflow may start again
+   * for that subject after the retention period.
+   */
+  completedTtlSeconds?: number;
+  /**
+   * Name of the TTL attribute written for completed contexts (see
+   * {@link completedTtlSeconds}). Defaults to `expiresAt`.
+   */
+  ttlAttributeName?: string;
 }
 
 interface ContextItem {
@@ -94,6 +111,8 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
   private tableName: string;
   private gsiName: string;
   private workflowIndexName?: string;
+  private completedTtlSeconds?: number;
+  private ttlAttributeName: string;
 
   constructor(config: DynamoDBWorkflowMemoryConfig) {
     this.docClient = DynamoDBDocumentClient.from(config.client, {
@@ -104,6 +123,11 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
     this.tableName = config.tableName;
     this.gsiName = config.gsiName ?? "domain-subjectId-index";
     this.workflowIndexName = config.workflowIndexName;
+    this.completedTtlSeconds =
+      config.completedTtlSeconds && config.completedTtlSeconds > 0
+        ? Math.floor(config.completedTtlSeconds)
+        : undefined;
+    this.ttlAttributeName = config.ttlAttributeName ?? "expiresAt";
   }
 
   private buildContextKey(
@@ -161,7 +185,7 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
     const expectedVersion = context.version ?? 0;
     const nextVersion = expectedVersion + 1;
 
-    const item: ContextItem = {
+    const item: ContextItem & Record<string, unknown> = {
       contextKey: this.buildContextKey(domain, workflowId, subjectId),
       instanceId: context.instanceId,
       domain,
@@ -175,6 +199,10 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
       updatedAt: Date.now(),
       version: nextVersion,
     };
+    if (this.completedTtlSeconds && context.isCompleted) {
+      item[this.ttlAttributeName] =
+        Math.floor(Date.now() / 1000) + this.completedTtlSeconds;
+    }
 
     try {
       await this.docClient.send(
