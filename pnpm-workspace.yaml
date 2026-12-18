@@ -4,7 +4,7 @@ packages:
   - tools/*
 
 catalog:
-  '@xyflow/react': ^12.12.1
+  '@xyflow/react': ^13.1.0
 
 overrides:
   rollup@>=4.0.0 <4.59.0: '^4.59.0'
