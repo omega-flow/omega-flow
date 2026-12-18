@@ -1,9 +1,11 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   PutCommand,
   QueryCommand,
 } from "@aws-sdk/lib-dynamodb";
+import { encodeContextCursor } from "@omega-flow/engine";
 import type { Context } from "@omega-flow/types";
 import { mockClient } from "aws-sdk-client-mock";
 import { DynamoDBWorkflowMemory } from "../../src/memories/DynamoDBWorkflowMemory";
@@ -11,6 +13,7 @@ import { DynamoDBWorkflowMemory } from "../../src/memories/DynamoDBWorkflowMemor
 const ddbMock = mockClient(DynamoDBDocumentClient);
 const TABLE = "test-contexts";
 const WF_INDEX = "domainWorkflow-startedAt-index";
+const ACTIVE_INDEX = "activeWorkflow-startedAt-index";
 
 /** A stored item as DynamoDB would return it. */
 const item = (
@@ -273,6 +276,237 @@ describe("DynamoDBWorkflowMemory instance queries", () => {
       const input = ddbMock.commandCalls(QueryCommand)[0].args[0].input;
       expect(input.IndexName).toBeUndefined();
       expect(input.ExpressionAttributeValues).toEqual({ ":contextKey": "acme#wf-1#u1" });
+    });
+  });
+
+  describe("with the active-instances GSI", () => {
+    const activeMemory = (withWorkflowIndex = true) =>
+      new DynamoDBWorkflowMemory({
+        client: new DynamoDBClient({}),
+        tableName: TABLE,
+        activeIndexName: ACTIVE_INDEX,
+        ...(withWorkflowIndex ? { workflowIndexName: WF_INDEX } : {}),
+      });
+
+    /** An item of the sparse index: keys plus the INCLUDE projection. */
+    const indexItem = (subjectId: string, instanceId: string, startedAt: number, node = "n1") => ({
+      activeWorkflow: "acme#wf-1",
+      startedAt,
+      contextKey: `acme#wf-1#${subjectId}`,
+      instanceId,
+      subjectId,
+      currentNodeId: node,
+    });
+
+    /** BatchGet answers with the full items of the requested keys. */
+    const serveBatchGet = (store: ReturnType<typeof item>[]) =>
+      ddbMock.on(BatchGetCommand).callsFake((input) => {
+        const keys = input.RequestItems[TABLE].Keys as { contextKey: string; instanceId: string }[];
+        return {
+          Responses: {
+            [TABLE]: store.filter((it) =>
+              keys.some((k) => k.contextKey === it.contextKey && k.instanceId === it.instanceId)
+            ),
+          },
+        };
+      });
+
+    it("writes activeWorkflow and currentNodeId only for an active context", async () => {
+      ddbMock.on(PutCommand).resolves({});
+      const memory = activeMemory();
+      await memory.saveContext("acme", "wf-1", "u1", item("wf-1", "u1", "i1", 1, { currentNodeId: "wait" }).data);
+      await memory.saveContext(
+        "acme",
+        "wf-1",
+        "u1",
+        item("wf-1", "u1", "i1", 1, { isCompleted: true, version: 1 }).data
+      );
+      const [active, completed] = ddbMock.commandCalls(PutCommand).map((c) => c.args[0].input.Item!);
+      expect(active).toMatchObject({ activeWorkflow: "acme#wf-1", currentNodeId: "wait" });
+      expect(completed).not.toHaveProperty("activeWorkflow");
+      expect(completed).not.toHaveProperty("currentNodeId");
+      expect(completed.domainWorkflow).toBe("acme#wf-1");
+    });
+
+    it("writes the attributes even without the index configured", async () => {
+      ddbMock.on(PutCommand).resolves({});
+      await memoryWith().saveContext("acme", "wf-1", "u1", item("wf-1", "u1", "i1", 1).data);
+      expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.Item).toMatchObject({
+        activeWorkflow: "acme#wf-1",
+        currentNodeId: "n1",
+      });
+    });
+
+    it("queries the sparse index, filters the node there and batch-gets the page", async () => {
+      ddbMock.on(QueryCommand).resolves({
+        Items: [indexItem("u2", "i2", 200, "n2"), indexItem("u1", "i1", 100, "n2")],
+      });
+      serveBatchGet([
+        item("wf-1", "u1", "i1", 100, { currentNodeId: "n2" }),
+        item("wf-1", "u2", "i2", 200, { currentNodeId: "n2" }),
+      ]);
+
+      const page = await activeMemory().findContextsPage("acme", {
+        workflowId: "wf-1",
+        isCompleted: false,
+        currentNodeId: "n2",
+        startedAt: { from: 100 },
+        order: "desc",
+      });
+
+      // Index order is kept, whatever order BatchGet answers in.
+      expect(ids(page.items)).toEqual(["i2", "i1"]);
+      expect(page.items[0].subjectId).toBe("u2");
+      expect(page.nextCursor).toBeUndefined();
+      expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input).toEqual({
+        TableName: TABLE,
+        IndexName: ACTIVE_INDEX,
+        KeyConditionExpression: "activeWorkflow = :activeWorkflow AND startedAt >= :startedFrom",
+        FilterExpression: "currentNodeId = :currentNodeId",
+        ExpressionAttributeValues: {
+          ":activeWorkflow": "acme#wf-1",
+          ":startedFrom": 100,
+          ":currentNodeId": "n2",
+        },
+        ScanIndexForward: false,
+        ExclusiveStartKey: undefined,
+      });
+      expect(ddbMock.commandCalls(BatchGetCommand)[0].args[0].input).toEqual({
+        RequestItems: {
+          [TABLE]: {
+            Keys: [
+              { contextKey: "acme#wf-1#u2", instanceId: "i2" },
+              { contextKey: "acme#wf-1#u1", instanceId: "i1" },
+            ],
+          },
+        },
+      });
+    });
+
+    it("pages natively with Limit and an index cursor", async () => {
+      ddbMock
+        .on(QueryCommand)
+        .resolvesOnce({
+          Items: [indexItem("u1", "i1", 100), indexItem("u2", "i2", 200)],
+          LastEvaluatedKey: { opaque: true },
+        })
+        .resolvesOnce({ Items: [indexItem("u3", "i3", 300)] });
+      serveBatchGet([
+        item("wf-1", "u1", "i1", 100),
+        item("wf-1", "u2", "i2", 200),
+        item("wf-1", "u3", "i3", 300),
+      ]);
+      const memory = activeMemory();
+      const query = { workflowId: "wf-1", isCompleted: false, limit: 2 } as const;
+
+      const first = await memory.findContextsPage("acme", query);
+      expect(ids(first.items)).toEqual(["i1", "i2"]);
+      expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input.Limit).toBe(2);
+
+      const second = await memory.findContextsPage("acme", { ...query, cursor: first.nextCursor });
+      expect(ids(second.items)).toEqual(["i3"]);
+      expect(second.nextCursor).toBeUndefined();
+      expect(ddbMock.commandCalls(QueryCommand)[1].args[0].input.ExclusiveStartKey).toEqual({
+        activeWorkflow: "acme#wf-1",
+        startedAt: 200,
+        contextKey: "acme#wf-1#u2",
+        instanceId: "i2",
+      });
+
+      // A workflow-index cursor is not valid on the active index.
+      await expect(
+        memory.findContextsPage("acme", { ...query, cursor: encodeContextCursor({ g: { domainWorkflow: "acme#wf-1" } }) })
+      ).rejects.toThrow(/cursor/);
+    });
+
+    it("leaves out contexts that completed, moved or vanished between the two reads", async () => {
+      ddbMock.on(QueryCommand).resolves({
+        Items: [indexItem("u1", "i1", 100), indexItem("u2", "i2", 200), indexItem("u3", "i3", 300), indexItem("u4", "i4", 400)],
+      });
+      serveBatchGet([
+        item("wf-1", "u1", "i1", 100, { isCompleted: true }),
+        item("wf-1", "u2", "i2", 200, { currentNodeId: "n9" }),
+        item("wf-1", "u4", "i4", 400),
+      ]);
+      const page = await activeMemory().findContexts("acme", {
+        workflowId: "wf-1",
+        isCompleted: false,
+        currentNodeId: "n1",
+      });
+      expect(ids(page)).toEqual(["i4"]);
+    });
+
+    it("batch-gets at most 100 keys per call and retries unprocessed keys", async () => {
+      const many = Array.from({ length: 150 }, (_, i) => indexItem(`u${i}`, `i${i}`, i));
+      ddbMock.on(QueryCommand).resolves({ Items: many });
+      const store = many.map((m) => item("wf-1", m.subjectId, m.instanceId, m.startedAt));
+      let calls = 0;
+      ddbMock.on(BatchGetCommand).callsFake((input) => {
+        calls++;
+        const keys = input.RequestItems[TABLE].Keys as { contextKey: string; instanceId: string }[];
+        // First call: answer half, leave the rest unprocessed.
+        const answered = calls === 1 ? keys.slice(0, 50) : keys;
+        return {
+          Responses: {
+            [TABLE]: store.filter((it) => answered.some((k) => k.instanceId === it.instanceId)),
+          },
+          ...(calls === 1 ? { UnprocessedKeys: { [TABLE]: { Keys: keys.slice(50) } } } : {}),
+        };
+      });
+
+      const found = await activeMemory().findContexts("acme", { workflowId: "wf-1", isCompleted: false });
+
+      expect(found).toHaveLength(150);
+      expect(ids(found)).toEqual(many.map((m) => m.instanceId));
+      const sizes = ddbMock
+        .commandCalls(BatchGetCommand)
+        .map((c) => c.args[0].input.RequestItems![TABLE].Keys!.length);
+      expect(sizes).toEqual([100, 50, 50]);
+    });
+
+    it("other queries keep using the workflow index", async () => {
+      ddbMock.on(QueryCommand).resolves({ Items: [] });
+      const memory = activeMemory();
+      await memory.findContextsPage("acme", { workflowId: "wf-1", isCompleted: true });
+      await memory.findContextsPage("acme", { workflowId: "wf-1" });
+      for (const call of ddbMock.commandCalls(QueryCommand)) {
+        expect(call.args[0].input.IndexName).toBe(WF_INDEX);
+      }
+      expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(0);
+    });
+
+    it("counts active contexts per node from the index alone", async () => {
+      ddbMock
+        .on(QueryCommand)
+        .resolvesOnce({
+          Items: [{ currentNodeId: "a" }, { currentNodeId: "b" }, { currentNodeId: "a" }],
+          LastEvaluatedKey: { k: 1 },
+        })
+        .resolvesOnce({ Items: [{ currentNodeId: "a" }, {}] });
+
+      expect(await activeMemory().countActiveContexts("acme", "wf-1")).toEqual({ a: 3, b: 1 });
+
+      const calls = ddbMock.commandCalls(QueryCommand).map((c) => c.args[0].input);
+      expect(calls[0]).toMatchObject({
+        IndexName: ACTIVE_INDEX,
+        KeyConditionExpression: "activeWorkflow = :activeWorkflow",
+        ProjectionExpression: "currentNodeId",
+        ExpressionAttributeValues: { ":activeWorkflow": "acme#wf-1" },
+      });
+      expect(calls[1].ExclusiveStartKey).toEqual({ k: 1 });
+      expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(0);
+    });
+
+    it("counts through the fallback query without the index", async () => {
+      ddbMock.on(QueryCommand).resolves({
+        Items: [
+          item("wf-1", "u1", "i1", 1, { currentNodeId: "a" }),
+          item("wf-1", "u2", "i2", 2, { currentNodeId: "a" }),
+          item("wf-1", "u3", "i3", 3, { currentNodeId: "b", isCompleted: true }),
+        ],
+      });
+      expect(await memoryWith(WF_INDEX).countActiveContexts("acme", "wf-1")).toEqual({ a: 2 });
+      expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input.IndexName).toBe(WF_INDEX);
     });
   });
 });
