@@ -95,6 +95,19 @@ deleted. The node does not have to exist in the definition any more. Requires
 a `WorkflowMemory` with `findContexts` (or, as a fallback, `getAllContexts`);
 throws otherwise.
 
+#### countActiveInstancesByNode
+
+```typescript
+countActiveInstancesByNode(domain: string, workflowId: string): Promise<Record<string, number>>
+```
+
+Counts the active instances of a workflow per node they are parked on, across
+all subjects of the domain — e.g. "N waiting here" badges on an editor canvas
+(since 0.7.0). Nodes with no active instance are left out.
+Uses the memory's optional `countActiveContexts`, which a backend can answer
+from an index alone (`DynamoDBWorkflowMemory` with `activeIndexName`);
+otherwise counts the result of `findContexts` (or `getAllContexts`).
+
 #### findInstances
 
 ```typescript
@@ -802,6 +815,7 @@ interface WorkflowMemory {
 | `saveContext` | Save a workflow context |
 | `deleteContext` | Delete a specific workflow instance context |
 | `findContexts` *(optional)* | Find contexts across subjects of a domain (`SubjectContext` = `Context & { subjectId }`) matching a [`ContextQuery`](/guide/instance-queries#contextquery). Used by `listInstancesOnNode` / `endInstancesOnNode`; without it the manager falls back to `getAllContexts` when present. With a `limit` it returns one page |
+| `countActiveContexts` *(optional)* | Active contexts of a workflow per `currentNodeId` (`Record<string, number>`). Used by `countActiveInstancesByNode`; without it the manager counts the result of `findContexts` |
 | `findContextsPage` *(optional, since 0.5.0)* | One page of `findContexts` and the cursor of the next (`ContextPage`). Used by `findInstances`. Helpers for implementers: `pageContexts`, `matchesContextQuery`, `encodeContextCursor` / `decodeContextCursor` |
 
 ### WorkflowScheduler

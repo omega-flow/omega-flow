@@ -70,10 +70,13 @@ it returns one page of items (use `findContextsPage` to get the cursor).
 | Memory | How it reads |
 |--------|--------------|
 | `InMemoryWorkflowMemory` | In process |
-| `DynamoDBWorkflowMemory` | By query: workflow + subject → the base table partition; workflow with the optional [`domainWorkflow` index](/guide/store-aws#workflow-index-domainworkflow) → that index, natively paged; subject → the `domain-subjectId-index`; otherwise the domain partition of `domain-subjectId-index` with a filter expression. See [AWS](/guide/store-aws#instance-queries) |
+| `DynamoDBWorkflowMemory` | By query: workflow + subject → the base table partition; workflow with the optional [`domainWorkflow` index](/guide/store-aws#workflow-index-domainworkflow) → that index, natively paged; active instances of a workflow with the optional [active-instances index](/guide/store-aws#active-instances-index-activeworkflow) → that sparse index plus BatchGetItem; subject → the `domain-subjectId-index`; otherwise the domain partition of `domain-subjectId-index` with a filter expression. See [AWS](/guide/store-aws#instance-queries) |
 
 `listInstancesOnNode`, `endInstancesOnNode` and `rearmOverdueWaits` keep
 working as before; they use `findContexts` without a limit.
+`countActiveInstancesByNode(domain, workflowId)` returns the number of active
+instances per node (`{ [nodeId]: count }`); a memory with
+`countActiveContexts` answers it without loading contexts.
 
 ## Building a custom memory
 

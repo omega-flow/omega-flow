@@ -3,6 +3,7 @@ import {
   type DynamoDBClient,
 } from "@aws-sdk/client-dynamodb";
 import {
+  BatchGetCommand,
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -46,6 +47,24 @@ export interface DynamoDBWorkflowMemoryConfig {
    */
   workflowIndexName?: string;
   /**
+   * Name of the optional sparse GSI of active instances, with
+   * `activeWorkflow` (S, `${domain}#${workflowId}`) as partition key and
+   * `startedAt` (N) as sort key, projecting `subjectId` and `currentNodeId`
+   * (INCLUDE). When set, `findContexts` / `findContextsPage` queries for the
+   * active contexts of one workflow (`workflowId` + `isCompleted: false`)
+   * read only active contexts: the index pages them (filtering
+   * `currentNodeId` on its small items) and the page's full contexts are
+   * fetched with BatchGetItem. `countActiveContexts` then reads the index
+   * alone.
+   *
+   * Every save of an active context writes `activeWorkflow` and a top-level
+   * `currentNodeId` whether or not the index exists; a completed context is
+   * saved without them, so it drops out of the index. Contexts saved before
+   * 0.7.0 lack them until they are saved again or backfilled: configure the
+   * index only after the backfill; see the store-aws docs.
+   */
+  activeIndexName?: string;
+  /**
    * Retention of completed instances, in seconds. When set, every save of a
    * completed context (`isCompleted: true`) writes {@link ttlAttributeName}
    * as epoch seconds `now + completedTtlSeconds`, so DynamoDB TTL removes the
@@ -71,6 +90,13 @@ interface ContextItem {
   subjectId: string;
   /** `${domain}#${workflowId}`: partition key of the optional workflow GSI */
   domainWorkflow: string;
+  /**
+   * `${domain}#${workflowId}`, only while the context is active: partition
+   * key of the optional sparse active-instances GSI
+   */
+  activeWorkflow?: string;
+  /** Mirrored from `data.currentNodeId`, only while the context is active */
+  currentNodeId?: string;
   data: Context;
   isCompleted: boolean;
   startedAt: number;
@@ -95,6 +121,8 @@ interface ContextItem {
  *   updatedAt = epoch ms, set on every save
  *
  *   domainWorkflow = `${domain}#${workflowId}` (for the optional workflow GSI)
+ *   activeWorkflow = `${domain}#${workflowId}`, currentNodeId = mirrored from
+ *     Context — both only while the context is active (sparse active GSI)
  *
  * GSI (domain-subjectId-index):
  *   domain (pk), subjectId (sk) — enables getAllContexts, getAllContextsForSubject
@@ -104,6 +132,11 @@ interface ContextItem {
  *   domainWorkflow (pk), startedAt (sk) — paginated, time-ordered instance
  *   lists of one workflow.
  *
+ * Optional sparse GSI (`activeIndexName`, e.g. `activeWorkflow-startedAt-index`):
+ *   activeWorkflow (pk), startedAt (sk), INCLUDE subjectId, currentNodeId —
+ *   holds only active contexts: active-instance lists and per-node counts
+ *   that do not read completed contexts.
+ *
  * Assumes domain / workflowId / subjectId do not contain '#'.
  */
 export class DynamoDBWorkflowMemory implements WorkflowMemory {
@@ -111,6 +144,7 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
   private tableName: string;
   private gsiName: string;
   private workflowIndexName?: string;
+  private activeIndexName?: string;
   private completedTtlSeconds?: number;
   private ttlAttributeName: string;
 
@@ -123,6 +157,7 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
     this.tableName = config.tableName;
     this.gsiName = config.gsiName ?? "domain-subjectId-index";
     this.workflowIndexName = config.workflowIndexName;
+    this.activeIndexName = config.activeIndexName;
     this.completedTtlSeconds =
       config.completedTtlSeconds && config.completedTtlSeconds > 0
         ? Math.floor(config.completedTtlSeconds)
@@ -199,6 +234,12 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
       updatedAt: Date.now(),
       version: nextVersion,
     };
+    if (!context.isCompleted) {
+      // Sparse active-instances GSI: a completed context is saved without
+      // these, and the Put replaces the whole item, so it leaves the index.
+      item.activeWorkflow = `${domain}#${workflowId}`;
+      item.currentNodeId = context.currentNodeId ?? undefined;
+    }
     if (this.completedTtlSeconds && context.isCompleted) {
       item[this.ttlAttributeName] =
         Math.floor(Date.now() / 1000) + this.completedTtlSeconds;
@@ -352,6 +393,10 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
    * How it reads, by query:
    * - `workflowId` + `subjectId`: the base table partition of that workflow
    *   and subject;
+   * - `workflowId` + `isCompleted: false` with `activeIndexName` configured:
+   *   the sparse active-instances GSI (only active contexts are read), key
+   *   condition on `startedAt`, `currentNodeId` filtered on the index items,
+   *   native paging; the page's full contexts come from BatchGetItem;
    * - `workflowId` with `workflowIndexName` configured: the workflow GSI,
    *   key condition on `startedAt`, filters for the rest, native paging
    *   (reads stop once the page is full);
@@ -359,7 +404,7 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
    * - otherwise: the whole domain partition of `domain-subjectId-index`,
    *   narrowed by a filter expression (saves transfer, not read capacity).
    *
-   * All but the workflow GSI read every match and sort and page in process.
+   * All but the two GSIs read every match and sort and page in process.
    * A cursor is only valid for the same query on the same configuration.
    */
   async findContextsPage(
@@ -374,6 +419,18 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
       );
       return pageContexts(
         contexts.map((ctx) => ({ ...ctx, subjectId: query.subjectId! })),
+        query
+      );
+    }
+    if (
+      query.workflowId !== undefined &&
+      query.isCompleted === false &&
+      this.activeIndexName
+    ) {
+      return this.queryActiveIndex(
+        domain,
+        query.workflowId,
+        this.activeIndexName,
         query
       );
     }
@@ -482,9 +539,8 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
   }
 
   /**
-   * Page through the workflow GSI (`domainWorkflow` + `startedAt`). The
-   * cursor carries the last returned item's keys and becomes the next
-   * query's `ExclusiveStartKey`.
+   * Page through the workflow GSI (`domainWorkflow` + `startedAt`), whose
+   * items carry the full context.
    */
   private async queryWorkflowIndex(
     domain: string,
@@ -492,17 +548,120 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
     indexName: string,
     query: ContextQuery
   ): Promise<ContextPage> {
-    const domainWorkflow = `${domain}#${workflowId}`;
     const names: Record<string, string> = {};
-    const values: Record<string, unknown> = { ":domainWorkflow": domainWorkflow };
+    const values: Record<string, unknown> = {};
     const filters: string[] = [];
+    this.addCommonFilters(query, filters, names, values, false);
 
-    let keyCondition = "domainWorkflow = :domainWorkflow";
+    const { items, nextCursor } = await this.queryIndexPage({
+      indexName,
+      partitionKey: "domainWorkflow",
+      partitionValue: `${domain}#${workflowId}`,
+      cursorTag: "g",
+      query,
+      filters,
+      names,
+      values,
+      accept: (ci) =>
+        matchesContextQuery({ ...ci.data, subjectId: ci.subjectId }, query),
+    });
+    return {
+      items: items.map((ci) => ({ ...ci.data, subjectId: ci.subjectId })),
+      ...(nextCursor !== undefined ? { nextCursor } : {}),
+    };
+  }
+
+  /**
+   * Page through the sparse active-instances GSI (`activeWorkflow` +
+   * `startedAt`), which holds only active contexts and projects
+   * `subjectId` / `currentNodeId`; the page's full contexts are then fetched
+   * from the table. A context that completed or moved off the node between
+   * the two reads is left out, so a page may come back short.
+   */
+  private async queryActiveIndex(
+    domain: string,
+    workflowId: string,
+    indexName: string,
+    query: ContextQuery
+  ): Promise<ContextPage> {
+    const names: Record<string, string> = {};
+    const values: Record<string, unknown> = {};
+    const filters: string[] = [];
+    if (query.currentNodeId !== undefined) {
+      filters.push("currentNodeId = :currentNodeId");
+      values[":currentNodeId"] = query.currentNodeId;
+    }
+
+    const { items, nextCursor } = await this.queryIndexPage({
+      indexName,
+      partitionKey: "activeWorkflow",
+      partitionValue: `${domain}#${workflowId}`,
+      cursorTag: "a",
+      query,
+      filters,
+      names,
+      values,
+      accept: (ci) =>
+        (query.currentNodeId === undefined ||
+          ci.currentNodeId === query.currentNodeId) &&
+        (query.startedAt?.from === undefined ||
+          ci.startedAt >= query.startedAt.from) &&
+        (query.startedAt?.to === undefined || ci.startedAt < query.startedAt.to),
+    });
+
+    const full = await this.batchGetItems(
+      items.map((ci) => ({ contextKey: ci.contextKey, instanceId: ci.instanceId }))
+    );
+    const contexts: SubjectContext[] = [];
+    for (const ci of items) {
+      const stored = full.get(`${ci.contextKey}\u0000${ci.instanceId}`);
+      if (!stored) {
+        continue;
+      }
+      const context = { ...stored.data, subjectId: stored.subjectId };
+      if (matchesContextQuery(context, query)) {
+        contexts.push(context);
+      }
+    }
+    return {
+      items: contexts,
+      ...(nextCursor !== undefined ? { nextCursor } : {}),
+    };
+  }
+
+  /**
+   * One page of a GSI keyed by `partitionKey` + `startedAt`: key condition
+   * on the partition and the `startedAt` range, the given filters,
+   * `ScanIndexForward` from `order`. Reads on until `limit` items passed
+   * `accept`, and returns them with a cursor carrying the last returned
+   * item's index and table keys (the next query's `ExclusiveStartKey`).
+   */
+  private async queryIndexPage(options: {
+    indexName: string;
+    partitionKey: "domainWorkflow" | "activeWorkflow";
+    partitionValue: string;
+    cursorTag: "g" | "a";
+    query: ContextQuery;
+    filters: string[];
+    names: Record<string, string>;
+    values: Record<string, unknown>;
+    accept: (item: ContextItem) => boolean;
+  }): Promise<{ items: ContextItem[]; nextCursor?: string }> {
+    const { indexName, partitionKey, partitionValue, cursorTag, query, accept } =
+      options;
+    const filters = [...options.filters];
+    const names = { ...options.names };
+    const values: Record<string, unknown> = {
+      [`:${partitionKey}`]: partitionValue,
+      ...options.values,
+    };
+
+    let keyCondition = `${partitionKey} = :${partitionKey}`;
     const { from, to } = query.startedAt ?? {};
     if (from !== undefined && to !== undefined) {
       // BETWEEN is inclusive on both ends; `to` is exclusive, so filter it out.
       keyCondition += " AND startedAt BETWEEN :startedFrom AND :startedTo";
-      filters.push("startedAt < :startedTo");
+      filters.unshift("startedAt < :startedTo");
       values[":startedFrom"] = from;
       values[":startedTo"] = to;
     } else if (from !== undefined) {
@@ -512,21 +671,21 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
       keyCondition += " AND startedAt < :startedTo";
       values[":startedTo"] = to;
     }
-    this.addCommonFilters(query, filters, names, values, false);
 
     let exclusiveStartKey: Record<string, unknown> | undefined;
     if (query.cursor !== undefined) {
-      const decoded = decodeContextCursor<{ g?: Record<string, unknown> }>(
+      const decoded = decodeContextCursor<Record<string, Record<string, unknown>>>(
         query.cursor
       );
-      if (!decoded?.g || decoded.g.domainWorkflow !== domainWorkflow) {
+      const key = decoded?.[cursorTag];
+      if (!key || key[partitionKey] !== partitionValue) {
         throw new Error("Invalid context query cursor");
       }
-      exclusiveStartKey = decoded.g;
+      exclusiveStartKey = key;
     }
 
     const limit = query.limit;
-    const items: SubjectContext[] = [];
+    const items: ContextItem[] = [];
     let lastItem: ContextItem | undefined;
     let more = false;
 
@@ -559,10 +718,9 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
           break;
         }
         const ci = page[index];
-        const context = { ...ci.data, subjectId: ci.subjectId };
         lastItem = ci;
-        if (matchesContextQuery(context, query)) {
-          items.push(context);
+        if (accept(ci)) {
+          items.push(ci);
         }
       }
       exclusiveStartKey = result.LastEvaluatedKey;
@@ -578,8 +736,8 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
     return {
       items,
       nextCursor: encodeContextCursor({
-        g: {
-          domainWorkflow,
+        [cursorTag]: {
+          [partitionKey]: partitionValue,
           startedAt: lastItem.startedAt,
           contextKey: lastItem.contextKey,
           instanceId: lastItem.instanceId,
@@ -587,4 +745,98 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
       }),
     };
   }
+
+  /**
+   * Fetch full items by table key with BatchGetItem: up to 100 keys per call,
+   * retrying `UnprocessedKeys` with backoff. Returns the found items keyed
+   * by `contextKey` + NUL + `instanceId`; missing (deleted) items are absent.
+   */
+  private async batchGetItems(
+    keys: Array<{ contextKey: string; instanceId: string }>
+  ): Promise<Map<string, ContextItem>> {
+    const found = new Map<string, ContextItem>();
+    for (let start = 0; start < keys.length; start += BATCH_GET_MAX_KEYS) {
+      let pending: Array<Record<string, unknown>> = keys.slice(
+        start,
+        start + BATCH_GET_MAX_KEYS
+      );
+      for (let attempt = 0; pending.length > 0; attempt++) {
+        if (attempt > 0) {
+          if (attempt > BATCH_GET_MAX_RETRIES) {
+            throw new Error(
+              `BatchGetItem left ${pending.length} keys unprocessed after ${BATCH_GET_MAX_RETRIES} retries`
+            );
+          }
+          await sleep(Math.min(50 * 2 ** (attempt - 1), 1000));
+        }
+        const result = await this.docClient.send(
+          new BatchGetCommand({
+            RequestItems: { [this.tableName]: { Keys: pending } },
+          })
+        );
+        for (const item of (result.Responses?.[this.tableName] ??
+          []) as ContextItem[]) {
+          found.set(`${item.contextKey}\u0000${item.instanceId}`, item);
+        }
+        pending = result.UnprocessedKeys?.[this.tableName]?.Keys ?? [];
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Count the active contexts of a workflow per `currentNodeId`
+   * (`WorkflowMemory.countActiveContexts`). With `activeIndexName`
+   * configured this reads only the small items of the sparse active GSI;
+   * without it, the active contexts found by {@link findContexts}.
+   */
+  async countActiveContexts(
+    domain: string,
+    workflowId: string
+  ): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    const add = (nodeId: string | null | undefined) => {
+      if (nodeId) {
+        counts[nodeId] = (counts[nodeId] ?? 0) + 1;
+      }
+    };
+
+    if (!this.activeIndexName) {
+      for (const ctx of await this.findContexts(domain, {
+        workflowId,
+        isCompleted: false,
+      })) {
+        add(ctx.currentNodeId);
+      }
+      return counts;
+    }
+
+    let lastKey: Record<string, unknown> | undefined;
+    do {
+      const result = await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          IndexName: this.activeIndexName,
+          KeyConditionExpression: "activeWorkflow = :activeWorkflow",
+          ProjectionExpression: "currentNodeId",
+          ExpressionAttributeValues: {
+            ":activeWorkflow": `${domain}#${workflowId}`,
+          },
+          ExclusiveStartKey: lastKey,
+        })
+      );
+      for (const item of result.Items ?? []) {
+        add((item as Pick<ContextItem, "currentNodeId">).currentNodeId);
+      }
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey);
+    return counts;
+  }
 }
+
+/** BatchGetItem accepts at most 100 keys per call. */
+const BATCH_GET_MAX_KEYS = 100;
+/** Retries of `UnprocessedKeys` before a BatchGetItem gives up. */
+const BATCH_GET_MAX_RETRIES = 8;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

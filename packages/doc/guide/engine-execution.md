@@ -340,6 +340,9 @@ interface WorkflowMemory {
   findContexts?(domain: string, query: ContextQuery): Promise<Array<Context & { subjectId: string }>>;
   // Optional (0.5.0): one page + cursor, used by WorkflowManager.findInstances
   findContextsPage?(domain: string, query: ContextQuery): Promise<ContextPage>;
+  // Optional: active contexts of a workflow per node, used by
+  // countActiveInstancesByNode (falls back to counting findContexts)
+  countActiveContexts?(domain: string, workflowId: string): Promise<Record<string, number>>;
 }
 
 interface ContextQuery {

@@ -124,6 +124,26 @@ export interface WorkflowMemory {
    * @param query - Filter and page; see {@link ContextQuery}
    */
   findContextsPage?(domain: string, query: ContextQuery): Promise<ContextPage>;
+
+  /**
+   * Optional: count the active (not completed) contexts of a workflow per
+   * node they are parked on, across all subjects of the domain.
+   *
+   * Used by `WorkflowManager.countActiveInstancesByNode`, e.g. for "waiting
+   * here" badges or a warning before deleting a node. A backend implements it
+   * when it can count cheaper than loading the contexts (e.g. from a sparse
+   * index of active instances); when absent, the manager counts the result
+   * of `findContexts`.
+   *
+   * @param domain - The domain identifier
+   * @param workflowId - The workflow definition id
+   * @returns Number of active contexts keyed by `currentNodeId`; nodes with
+   *          none are left out
+   */
+  countActiveContexts?(
+    domain: string,
+    workflowId: string,
+  ): Promise<Record<string, number>>;
 }
 
 /**

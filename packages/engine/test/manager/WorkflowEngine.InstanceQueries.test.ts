@@ -226,4 +226,50 @@ describe("Instance queries", () => {
       expect(ids(page.items)).toEqual(["i3", "i6", "i9"]);
     });
   });
+
+  describe("WorkflowManager.countActiveInstancesByNode", () => {
+    const managerWith = (workflowMemory) =>
+      new WorkflowManager({
+        workflowStore: new InMemoryWorkflowStore([]),
+        workflowMemory,
+        workflowScheduler: { schedule: async () => "s", cancel: async () => true },
+        nodeModels: nodeTypes,
+      });
+
+    it("counts active instances per node through findContexts", async () => {
+      // workflow a: i1 n1, i3 done, i5 n1, i7 n1, i9 done; b: i2 n1, i4 n2, i6 done, i8 n2, i10 n1
+      expect(await managerWith(memory).countActiveInstancesByNode(domain, "a")).toEqual({ n1: 3 });
+      expect(await managerWith(memory).countActiveInstancesByNode(domain, "b")).toEqual({
+        n1: 2,
+        n2: 2,
+      });
+      expect(await managerWith(memory).countActiveInstancesByNode(domain, "none")).toEqual({});
+    });
+
+    it("uses the memory's countActiveContexts when it has one", async () => {
+      const countActiveContexts = jest.fn(async () => ({ wait: 7 }));
+      const findContexts = jest.fn();
+      const manager = managerWith({
+        getContexts: () => Promise.resolve([]),
+        saveContext: () => Promise.resolve(),
+        deleteContext: () => Promise.resolve(),
+        findContexts,
+        countActiveContexts,
+      });
+      expect(await manager.countActiveInstancesByNode(domain, "a")).toEqual({ wait: 7 });
+      expect(countActiveContexts).toHaveBeenCalledWith(domain, "a");
+      expect(findContexts).not.toHaveBeenCalled();
+    });
+
+    it("falls back to getAllContexts and skips instances without a node", async () => {
+      await memory.saveContext(domain, "a", "s3", ctx("a", "nn", 50, { currentNodeId: null }));
+      const manager = managerWith({
+        getContexts: () => Promise.resolve([]),
+        saveContext: () => Promise.resolve(),
+        deleteContext: () => Promise.resolve(),
+        getAllContexts: (d) => memory.findContexts(d, {}),
+      });
+      expect(await manager.countActiveInstancesByNode(domain, "a")).toEqual({ n1: 3 });
+    });
+  });
 });

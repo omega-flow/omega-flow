@@ -102,6 +102,12 @@ A second, **optional** GSI makes [instance queries](/guide/instance-queries) of 
 |------------|--------------|----------|------------|
 | `domainWorkflow-startedAt-index` (any name, passed as `workflowIndexName`) | `domainWorkflow` (S) | `startedAt` (N) | ALL |
 
+A third, **optional** sparse GSI holds only active instances, so queries for a workflow's active instances and per-node counts do not read its completed ones (since 0.7.0, see [Active-instances index](#active-instances-index-activeworkflow)):
+
+| Index name | Partition key | Sort key | Projection |
+|------------|--------------|----------|------------|
+| `activeWorkflow-startedAt-index` (any name, passed as `activeIndexName`) | `activeWorkflow` (S) | `startedAt` (N) | INCLUDE `subjectId`, `currentNodeId` |
+
 ### Subscriptions Table (optional)
 
 Stores cross-subject [event subscriptions](/guide/event-subscriptions). Only needed when you enable the feature by passing a `subscriptionStore` to the `WorkflowManager`.
@@ -162,6 +168,7 @@ interface DynamoDBWorkflowMemoryConfig {
   tableName: string;
   gsiName?: string;  // default: "domain-subjectId-index"
   workflowIndexName?: string; // optional domainWorkflow/startedAt GSI (0.5.0)
+  activeIndexName?: string;   // optional sparse activeWorkflow/startedAt GSI (0.7.0)
   completedTtlSeconds?: number; // expire completed contexts via DynamoDB TTL
   ttlAttributeName?: string;    // default: "expiresAt"
 }
@@ -173,6 +180,7 @@ interface DynamoDBWorkflowMemoryConfig {
 | `tableName` | Yes | Name of the contexts table |
 | `gsiName` | No | Name of the `domain`/`subjectId` GSI (default: `"domain-subjectId-index"`) |
 | `workflowIndexName` | No | Name of the optional `domainWorkflow`/`startedAt` GSI. Set it only once the index exists and is backfilled; without it, workflow queries fall back to reading the domain partition |
+| `activeIndexName` | No | Name of the optional sparse `activeWorkflow`/`startedAt` GSI of active instances. Set it only once the index exists and is backfilled; without it, active-instance queries use the workflow GSI (or the domain partition) and filter out completed contexts |
 | `completedTtlSeconds` | No | Retention of completed instances; see [Retention](#retention-of-completed-instances) |
 | `ttlAttributeName` | No | TTL attribute written for completed contexts (default: `"expiresAt"`) |
 
@@ -218,6 +226,8 @@ Notes:
 | `isCompleted` | — | Mirrored from Context for filtering |
 | `startedAt` | Workflow GSI sort key (N) | Mirrored from Context for sorting |
 | `domainWorkflow` | Workflow GSI partition key (S) | `{domain}#{workflowId}`, written on every save since 0.5.0 |
+| `activeWorkflow` | Active GSI partition key (S) | `{domain}#{workflowId}`, written only while the context is active, since 0.7.0 |
+| `currentNodeId` | — | Mirrored from Context only while the context is active (projected into the active GSI), since 0.7.0 |
 | `updatedAt` | — | Epoch ms, updated on every save |
 | `version` | — | Optimistic-lock counter; the save is a conditional write on it (also mirrored into `data.version`) |
 
@@ -238,6 +248,7 @@ The store implements the full `WorkflowMemory` interface (`getContexts`, `saveCo
 | `getAllContexts(domain)` | List all contexts in a domain across all subjects. Returns contexts annotated with `subjectId`. Uses the GSI. |
 | `findContexts(domain, query)` | `WorkflowMemory.findContexts`: contexts of a domain matching a [`ContextQuery`](/guide/instance-queries#contextquery), annotated with `subjectId` (one page when `limit` is given). See [Instance queries](#instance-queries). |
 | `findContextsPage(domain, query)` | The same as one page plus `nextCursor`. Used by `WorkflowManager.findInstances`. |
+| `countActiveContexts(domain, workflowId)` | `WorkflowMemory.countActiveContexts`: active contexts of a workflow per `currentNodeId`. Reads only the active GSI's small items when `activeIndexName` is set, otherwise counts the result of `findContexts`. Used by `WorkflowManager.countActiveInstancesByNode`. |
 
 ### Instance queries
 
@@ -246,11 +257,12 @@ How `findContexts` / `findContextsPage` read, by query:
 | Query has | Reads | Cost |
 |-----------|-------|------|
 | `workflowId` + `subjectId` | Base table partition `{domain}#{workflowId}#{subjectId}` | One small partition |
+| `workflowId` + `isCompleted: false`, with `activeIndexName` set | Active GSI: key condition on `activeWorkflow` and the `startedAt` range, `currentNodeId` filtered on the index items, native paging as below; then BatchGetItem (100 keys per call) for the page's full contexts | Proportional to the active instances on the page; completed contexts are never read |
 | `workflowId`, with `workflowIndexName` set | Workflow GSI: key condition on `domainWorkflow` and the `startedAt` range, filter for `isCompleted` / `currentNodeId`, `ScanIndexForward` from `order`; stops reading once the page is full and continues from the cursor (`ExclusiveStartKey`) | Proportional to the page (plus items skipped by filters) |
 | `subjectId` | `domain-subjectId-index`, key condition on the subject | One subject's contexts |
 | anything else (incl. `workflowId` without the workflow GSI) | The whole domain partition of `domain-subjectId-index`, narrowed by a filter expression (`contextKey` prefix, `isCompleted`, `data.currentNodeId`, `startedAt`) | The whole domain: fine for admin actions, not for a paginated list of a large tenant |
 
-Except for the workflow GSI, matches are sorted and paged in process. Cursors
+Except for the two GSIs, matches are sorted and paged in process. Cursors
 are opaque and tied to the mode that issued them.
 
 ### Workflow index (`domainWorkflow`)
@@ -329,6 +341,118 @@ GlobalSecondaryIndexes:
 
 Without steps 2–4 everything keeps working: workflow queries read the domain
 partition of `domain-subjectId-index` instead.
+
+### Active-instances index (`activeWorkflow`)
+
+*Since 0.7.0.* The workflow index still holds a workflow's completed
+instances, which with a long retention far outnumber the active ones; a query
+for the active instances (`isCompleted: false`) reads them all and filters.
+`WorkflowManager.listInstancesOnNode`, `endInstancesOnNode`,
+`rearmOverdueWaits` and `countActiveInstancesByNode` all ask that question, so
+their time grows with the workflow's history.
+
+Every save of an **active** context therefore writes
+`activeWorkflow = "{domain}#{workflowId}"` and a top-level copy of
+`currentNodeId`; a **completed** context is saved without them. The save is a
+`Put` of the whole item, so a context drops out of a GSI keyed on
+`activeWorkflow` the moment it completes: the index is sparse and holds only
+active instances. With `activeIndexName` set:
+
+- `findContexts` / `findContextsPage` with `workflowId` + `isCompleted: false`
+  (optionally `currentNodeId`, a `startedAt` range, `order`, `limit`,
+  `cursor`) query the index, filter `currentNodeId` on its small items, page
+  natively and then fetch the page's full contexts with BatchGetItem
+  (unprocessed keys are retried). A context that completes or moves off the
+  node between the two reads is left out, so a page may come back short.
+- `countActiveContexts` reads only the index items (`currentNodeId`); no
+  context is fetched.
+
+The attributes are written whether or not the index exists, so it is optional:
+until `activeIndexName` is configured, nothing reads it.
+
+**Definition**
+
+```yaml
+# CloudFormation, in the contexts table
+AttributeDefinitions:
+  - { AttributeName: activeWorkflow, AttributeType: S }
+  - { AttributeName: startedAt, AttributeType: N }   # already there with the workflow index
+GlobalSecondaryIndexes:
+  - IndexName: activeWorkflow-startedAt-index
+    KeySchema:
+      - { AttributeName: activeWorkflow, KeyType: HASH }
+      - { AttributeName: startedAt, KeyType: RANGE }
+    Projection:
+      ProjectionType: INCLUDE
+      NonKeyAttributes: [subjectId, currentNodeId]
+```
+
+The table keys (`contextKey`, `instanceId`) are projected automatically.
+
+**Adding it to an existing table**
+
+1. Deploy a library version that writes `activeWorkflow` (0.7.0+) to **every**
+   process that saves contexts. An older writer saves an active context
+   without the attribute and so removes it from the index.
+2. Add the GSI (CloudFormation as above, one GSI per stack update; or
+   `aws dynamodb update-table` as for the workflow index, with the
+   `INCLUDE` projection).
+3. Backfill active contexts saved before step 1: they carry neither
+   `activeWorkflow` nor the top-level `currentNodeId` until they are saved
+   again, and are invisible to the index until then. Completed contexts need
+   nothing.
+
+   ```typescript
+   // one-off, after step 1 is deployed everywhere
+   let ExclusiveStartKey;
+   do {
+     const page = await doc.send(new ScanCommand({
+       TableName, ExclusiveStartKey,
+       FilterExpression: "isCompleted = :false AND attribute_not_exists(activeWorkflow)",
+       ProjectionExpression: "contextKey, instanceId, #version, #data.currentNodeId",
+       ExpressionAttributeNames: { "#version": "version", "#data": "data" },
+       ExpressionAttributeValues: { ":false": false },
+     }));
+     for (const it of page.Items ?? []) {
+       const [domain, workflowId] = it.contextKey.split("#");
+       const nodeId = it.data?.currentNodeId;
+       try {
+         await doc.send(new UpdateCommand({
+           TableName, Key: { contextKey: it.contextKey, instanceId: it.instanceId },
+           UpdateExpression: nodeId
+             ? "SET activeWorkflow = :aw, currentNodeId = :node"
+             : "SET activeWorkflow = :aw",
+           // Only if nobody saved it since the scan: a context that completed
+           // in between must not re-enter the index.
+           ConditionExpression: "#version = :v AND isCompleted = :false",
+           ExpressionAttributeNames: { "#version": "version" },
+           ExpressionAttributeValues: {
+             ":aw": `${domain}#${workflowId}`, ":v": it.version, ":false": false,
+             ...(nodeId ? { ":node": nodeId } : {}),
+           },
+         }));
+       } catch (err) {
+         // Saved in the meantime: the engine wrote the attributes itself.
+         if (err.name !== "ConditionalCheckFailedException") throw err;
+       }
+     }
+     ExclusiveStartKey = page.LastEvaluatedKey;
+   } while (ExclusiveStartKey);
+   ```
+
+   The update leaves `version` alone, so it does not conflict with the
+   engine's optimistic lock. The scan reads the whole table once; run it
+   off-peak on a large one. A context saved by the engine after step 1
+   already has the attributes.
+4. Once the index is `ACTIVE` and the backfill is done, set
+   `activeIndexName: "activeWorkflow-startedAt-index"` on the
+   `DynamoDBWorkflowMemory` (and grant `dynamodb:Query` on the index and
+   `dynamodb:BatchGetItem` on the table if your IAM policy lists actions one
+   by one). Enabling it before the backfill would hide the instances not yet
+   backfilled from every active-instance query.
+
+Without steps 2–4 everything keeps working: active-instance queries take the
+workflow index (or the domain partition) and filter out completed contexts.
 
 ## DynamoDBSubscriptionStore
 

@@ -1475,6 +1475,36 @@ export class WorkflowManager {
   }
 
   /**
+   * Count the active instances of a workflow per node they are parked on,
+   * across all subjects of the domain — e.g. "waiting here" badges in an
+   * editor, or a warning before deleting a node.
+   *
+   * Uses the memory's optional `countActiveContexts` (which a backend can
+   * answer from an index alone); without it, counts the active contexts
+   * found through `findContexts` (or `getAllContexts`). Nodes with no active
+   * instance are left out; instances without a current node are not counted.
+   *
+   * @param domain - The domain identifier
+   * @param workflowId - The workflow definition id
+   * @returns Number of active instances keyed by node id
+   */
+  async countActiveInstancesByNode(
+    domain: string,
+    workflowId: string
+  ): Promise<Record<string, number>> {
+    if (this.workflowMemory.countActiveContexts) {
+      return this.workflowMemory.countActiveContexts(domain, workflowId);
+    }
+    const counts: Record<string, number> = {};
+    for (const ctx of await this.findActiveContexts(domain, workflowId)) {
+      if (ctx.currentNodeId) {
+        counts[ctx.currentNodeId] = (counts[ctx.currentNodeId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
+  /**
    * List the active instances of a workflow parked on a node, across all
    * subjects of the domain — e.g. to warn before deleting that node.
    *
