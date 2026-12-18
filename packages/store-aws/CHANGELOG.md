@@ -1,5 +1,17 @@
 # @omega-flow/store-aws
 
+## 0.7.0
+
+### Minor Changes
+
+- [#95](https://github.com/omega-flow/omega-flow/pull/95) [`2afe38b`](https://github.com/omega-flow/omega-flow/commit/2afe38b201091e3cd8a9a095750267d8b703738a) Thanks [@fones](https://github.com/fones)! - Sparse index of active instances (S1). `DynamoDBWorkflowMemory` writes `activeWorkflow` (`{domain}#{workflowId}`) and a top-level `currentNodeId` on every save of an active context, and drops them when the context completes. With the new optional `activeIndexName` (GSI `activeWorkflow` + `startedAt`, INCLUDE `subjectId`, `currentNodeId`), queries for a workflow's active instances (`workflowId` + `isCompleted: false`) read only active contexts: the index pages them and BatchGetItem fetches the page. New optional `WorkflowMemory.countActiveContexts` and `WorkflowManager.countActiveInstancesByNode(domain, workflowId)` return active instances per node; the DynamoDB memory answers it from the index alone. Enable the index only after backfilling existing active contexts (see the store-aws guide).
+
+### Patch Changes
+
+- Updated dependencies [[`2afe38b`](https://github.com/omega-flow/omega-flow/commit/2afe38b201091e3cd8a9a095750267d8b703738a)]:
+  - @omega-flow/engine@0.7.0
+  - @omega-flow/types@0.7.0
+
 ## 0.6.0
 
 ### Minor Changes
