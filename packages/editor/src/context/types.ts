@@ -63,12 +63,17 @@ export type { StateFieldDefinition, StateFieldsDeclaration };
 export interface NodeTypeDefinition {
   /** Node type identifier (e.g., "Trigger", "Action") */
   type: string;
-  /** Display name shown in UI. Used as a fallback when {@link labelKey} is unset or has no registered translation. */
+  /**
+   * Display name shown in UI, and the default `data.name` of a node added to
+   * the canvas (made unique: "Action", "Action 2", …). Used as a fallback
+   * when {@link labelKey} is unset or has no registered translation.
+   */
   label: string;
   /**
-   * Optional translation key for the display name. When set, the `NodesPanel`
-   * resolves the label through the editor's translation function, falling back
-   * to {@link label} when no translation is registered for the key.
+   * Optional translation key for the display name. When set, the label is
+   * resolved through the editor's translation function wherever it is shown
+   * (`NodesPanel`, `DetailPanel`) and for the default name of a new node,
+   * falling back to {@link label} when no translation is registered.
    */
   labelKey?: string;
   /** Description/tooltip text. Used as a fallback when {@link descriptionKey} is unset or has no registered translation. */

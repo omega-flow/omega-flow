@@ -107,7 +107,7 @@ export type {
 export type { BaseNodeViewProps } from "./nodes/views/BaseNodeView";
 
 // Node name helpers (display names; state references use node ids)
-export { getNodeName, uniqueNodeName } from "./utils/nodeName";
+export { getNodeName, uniqueNodeName, defaultNodeName } from "./utils/nodeName";
 
 // State field helpers (dynamic value picker)
 export { getStateFields, getStateFieldLabel } from "./utils/stateFields";

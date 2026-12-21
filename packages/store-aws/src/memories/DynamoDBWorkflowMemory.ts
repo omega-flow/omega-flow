@@ -659,11 +659,16 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
     let keyCondition = `${partitionKey} = :${partitionKey}`;
     const { from, to } = query.startedAt ?? {};
     if (from !== undefined && to !== undefined) {
-      // BETWEEN is inclusive on both ends; `to` is exclusive, so filter it out.
-      keyCondition += " AND startedAt BETWEEN :startedFrom AND :startedTo";
-      filters.unshift("startedAt < :startedTo");
+      // BETWEEN is inclusive on both ends and `to` is exclusive. `startedAt`
+      // is a key of the index, so DynamoDB refuses it in a filter expression:
+      // end the range at the last whole millisecond before `to` instead.
+      const last = Math.ceil(to) - 1;
+      if (last < from) {
+        return { items: [] };
+      }
+      keyCondition += " AND startedAt BETWEEN :startedFrom AND :startedLast";
       values[":startedFrom"] = from;
-      values[":startedTo"] = to;
+      values[":startedLast"] = last;
     } else if (from !== undefined) {
       keyCondition += " AND startedAt >= :startedFrom";
       values[":startedFrom"] = from;

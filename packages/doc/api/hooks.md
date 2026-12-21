@@ -66,7 +66,7 @@ interface UseWorkflowEditorReturn {
 |--------|-------------|
 | `loadWorkflow(workflow)` | Load a workflow into the editor |
 | `resetWorkflow()` | Reset to initial/empty state |
-| `addNode(type, position)` | Add a new node at position |
+| `addNode(type, position)` | Add a new node at position, named after its type's translated label and made unique (`"Action"`, `"Action 2"`, …) |
 | `updateNode(nodeId, data)` | Update node data |
 | `removeNode(nodeId)` | Remove a node and its edges |
 | `selectNode(nodeId)` | Select a node (or `null` to deselect) |
@@ -143,7 +143,7 @@ interface UseNodesReturn {
 |----------|------|-------------|
 | `nodes` | `Node[]` | Current nodes array |
 | `onNodesChange` | `(changes) => void` | Handler for ReactFlow node changes |
-| `addNode` | `(type, position) => void` | Add a new node |
+| `addNode` | `(type, position) => void` | Add a new node, named after its type's translated label (unique: `"Action 2"`, …) |
 | `updateNode` | `(nodeId, data) => void` | Update node data |
 | `removeNode` | `(nodeId) => void` | Remove a node |
 

@@ -376,8 +376,8 @@ Complete definition of a node type.
 | Property | Type | Description |
 |----------|------|-------------|
 | `type` | `string` | Unique type identifier |
-| `label` | `string` | Display name (fallback when `labelKey` has no translation) |
-| `labelKey` | `string` | Translation key for the display name |
+| `label` | `string` | Display name (fallback when `labelKey` has no translation). Shown in the `NodesPanel` and the `DetailPanel`, and the default name of a node added to the canvas |
+| `labelKey` | `string` | Translation key for the display name, resolved wherever `label` is used (so new nodes get translated names: "Warunek", "Warunek 2", …) |
 | `description` | `string` | Tooltip/description text (fallback when `descriptionKey` has no translation) |
 | `descriptionKey` | `string` | Translation key for the description |
 | `Icon` | `ComponentType` | Icon component |

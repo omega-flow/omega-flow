@@ -258,7 +258,7 @@ How `findContexts` / `findContextsPage` read, by query:
 |-----------|-------|------|
 | `workflowId` + `subjectId` | Base table partition `{domain}#{workflowId}#{subjectId}` | One small partition |
 | `workflowId` + `isCompleted: false`, with `activeIndexName` set | Active GSI: key condition on `activeWorkflow` and the `startedAt` range, `currentNodeId` filtered on the index items, native paging as below; then BatchGetItem (100 keys per call) for the page's full contexts | Proportional to the active instances on the page; completed contexts are never read |
-| `workflowId`, with `workflowIndexName` set | Workflow GSI: key condition on `domainWorkflow` and the `startedAt` range, filter for `isCompleted` / `currentNodeId`, `ScanIndexForward` from `order`; stops reading once the page is full and continues from the cursor (`ExclusiveStartKey`) | Proportional to the page (plus items skipped by filters) |
+| `workflowId`, with `workflowIndexName` set | Workflow GSI: key condition on `domainWorkflow` and the `startedAt` range (a closed range is `BETWEEN from AND to - 1`: `startedAt` is a key, so it cannot be filtered), filter for `isCompleted` / `currentNodeId`, `ScanIndexForward` from `order`; stops reading once the page is full and continues from the cursor (`ExclusiveStartKey`) | Proportional to the page (plus items skipped by filters) |
 | `subjectId` | `domain-subjectId-index`, key condition on the subject | One subject's contexts |
 | anything else (incl. `workflowId` without the workflow GSI) | The whole domain partition of `domain-subjectId-index`, narrowed by a filter expression (`contextKey` prefix, `isCompleted`, `data.currentNodeId`, `startedAt`) | The whole domain: fine for admin actions, not for a paginated list of a large tenant |
 
