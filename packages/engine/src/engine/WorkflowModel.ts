@@ -56,7 +56,26 @@ export interface WorkflowModelOptions {
    * The WorkflowManager fills this from `WorkflowManagerConfig.maxHistoryItems`.
    */
   maxHistoryItems?: number;
+  /**
+   * Cap on the transitions one event may drive an instance through (one
+   * `acceptEvent` call). A graph can cycle back into a node that accepts the
+   * very event being processed (e.g. a `Trigger` on that event type, or a
+   * `Condition` ↔ `Action` loop with nothing that parks); without a cap such
+   * a run never returns. When the cap is reached the instance is ended where
+   * it stands with `endReason: "step_limit"`, and an `instance.step_limit`
+   * error is logged. Default {@link DEFAULT_MAX_STEPS_PER_EVENT}; `0` turns
+   * the guard off.
+   *
+   * The WorkflowManager fills this from `WorkflowManagerConfig.maxStepsPerEvent`.
+   */
+  maxStepsPerEvent?: number;
 }
+
+/** Default of {@link WorkflowModelOptions.maxStepsPerEvent}. */
+export const DEFAULT_MAX_STEPS_PER_EVENT = 100;
+
+/** `endReason` of an instance ended by {@link WorkflowModelOptions.maxStepsPerEvent}. */
+export const STEP_LIMIT_REASON = "step_limit";
 
 /**
  * Core workflow execution engine that manages the lifecycle of a single workflow instance.
@@ -166,6 +185,18 @@ class WorkflowModel {
   /** History items dropped by the cap, see {@link Context.historyDropped} */
   historyDropped = 0;
 
+  /** See {@link WorkflowModelOptions.maxStepsPerEvent} */
+  #maxStepsPerEvent = DEFAULT_MAX_STEPS_PER_EVENT;
+
+  /** Transitions taken while processing the current event */
+  #stepsThisEvent = 0;
+
+  /**
+   * Why the instance was ended rather than completed by an exit node (see
+   * {@link Context.endReason}), e.g. {@link STEP_LIMIT_REASON}.
+   */
+  endReason?: string;
+
   /**
    * Set when {@link WorkflowModelOptions.startGate} refused the start: the
    * gate's reason. The instance did not start and should not be persisted.
@@ -198,6 +229,10 @@ class WorkflowModel {
     this.workflow = workflow;
     this.#startGate = options?.startGate;
     this.#maxHistoryItems = Math.max(0, Math.floor(options?.maxHistoryItems ?? 0));
+    this.#maxStepsPerEvent = Math.max(
+      0,
+      Math.floor(options?.maxStepsPerEvent ?? DEFAULT_MAX_STEPS_PER_EVENT)
+    );
 
     // Own the instance descriptor: the host may pass domain/subjectId (the
     // manager does), the ids below are always ours.
@@ -308,6 +343,7 @@ class WorkflowModel {
     // Setting current history
     this.history = context.history || [];
     this.historyDropped = context.historyDropped ?? 0;
+    this.endReason = context.endReason;
 
     // Restore instanceId and startedAt from context
     this.instanceId = context.instanceId;
@@ -347,6 +383,7 @@ class WorkflowModel {
       triggerEvent: this.triggerEvent,
       subscriptions: this.subscriptions,
       ...(this.historyDropped ? { historyDropped: this.historyDropped } : {}),
+      ...(this.endReason !== undefined ? { endReason: this.endReason } : {}),
     };
   }
 
@@ -419,6 +456,16 @@ class WorkflowModel {
       throw new Error("Invalid event data: " + ajv.errorsText(validate.errors));
     }
 
+    this.#stepsThisEvent = 0;
+    return this.#processEvent(event);
+  }
+
+  /**
+   * Gives the event to the current node and follows the transitions it
+   * leads to, until a node stays pending, the instance completes, or the
+   * per-event step cap ends it.
+   */
+  async #processEvent(event: Event): Promise<void> {
     const currentNode = this.getCurrentNode();
 
     if (!currentNode) {
@@ -502,11 +549,20 @@ class WorkflowModel {
     // Next node
     this.#moveToNode(nextNode, event);
 
+    // A cycle that never parks would recurse forever: end the run instead.
+    if (
+      this.#maxStepsPerEvent > 0 &&
+      ++this.#stepsThisEvent >= this.#maxStepsPerEvent
+    ) {
+      this.#endOnStepLimit(event);
+      return;
+    }
+
     // Set status back to waiting
     this.status = WorkflowStatus.Waiting;
 
     // Continue processing with the next node
-    return await this.acceptEvent(event);
+    return await this.#processEvent(event);
   }
 
   // HELPER METHODS
@@ -602,6 +658,9 @@ class WorkflowModel {
       ...(outcome ? { outcome } : {}),
     });
     this.currentNode = nextNode;
+    // Every visit starts afresh (see NodeModel.enter): a node re-entered
+    // through a cycle must not act on its earlier visit's state.
+    nextNode.enter(event);
     this.#log("instance.step", {
       fromNodeId,
       toNodeId: nextNode.getId(),
@@ -633,6 +692,40 @@ class WorkflowModel {
       fromNodeId,
       eventId: event.id,
       eventType: event.type,
+    });
+  }
+
+  /**
+   * Ends the instance where it stands because one event drove it through
+   * {@link WorkflowModelOptions.maxStepsPerEvent} transitions. Recorded as an
+   * `ended` history item and `endReason: "step_limit"`, logged as an
+   * `instance.step_limit` error.
+   */
+  #endOnStepLimit(event: Event) {
+    const nodeId = this.currentNode && this.currentNode.getId();
+    this.endReason = STEP_LIMIT_REASON;
+    this.#pushHistory({
+      time: Date.now(),
+      type: "ended",
+      fromNodeId: nodeId,
+      toNodeId: null,
+      reason: STEP_LIMIT_REASON,
+      eventId: event.id,
+      eventType: event.type,
+    });
+    this.status = WorkflowStatus.Completed;
+    const logger: Logger = this.services.logger ?? defaultLogger;
+    const { domain, subjectId, workflowId, instanceId } =
+      this.services.instance ?? {};
+    logger.error("instance.step_limit", {
+      domain,
+      subjectId,
+      workflowId,
+      instanceId,
+      nodeId,
+      eventId: event.id,
+      eventType: event.type,
+      maxStepsPerEvent: this.#maxStepsPerEvent,
     });
   }
 

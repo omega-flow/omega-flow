@@ -53,6 +53,7 @@ class MyCustomNode extends NodeModel {
 | `getState()` | Gets the node's internal state |
 | `setState(state)` | Replaces the node's state |
 | `updateState(changes)` | Merges changes into existing state |
+| `enter(event)` | Overridable — called when the run moves onto the node; the base clears the state (see [State on re-entry](#state-on-re-entry-cycles)) |
 | `getConnections()` | Returns all outgoing connections |
 | `getSourceHandles()` | Returns all output handle identifiers |
 | `getTargetNodeFromSourceHandle(handle)` | Gets the node connected to a specific output |
@@ -654,6 +655,39 @@ async acceptEvent(event: Event): Promise<boolean> {
 ::: warning State Persistence
 Node state is automatically saved as part of the workflow Context. When a workflow is resumed from persistence, the state is restored. Make sure your state is serializable (no functions, circular references, etc.).
 :::
+
+### State on re-entry (cycles)
+
+State belongs to one **visit** of a node. Whenever the run moves onto a node
+the engine calls `enter(event)` first, and the base implementation clears the
+state (`setState({})`). A node that stays pending and is given later events
+keeps its state between them, as in the example above: only a new arrival
+through an edge resets it. The start node is never entered this way.
+
+This matters for graphs with a cycle (`start -> cond --false--> wait -> cond`).
+Without the reset a re-entered `Wait` would find the `waitStartsAt` of its
+earlier visit and resolve at once (on its own timeout, round and round
+within one event). With it, every lap waits its full duration again.
+
+To keep something across visits (e.g. count the laps), override `enter` and
+put back what you want to keep:
+
+```typescript
+class CountingAction extends ActionModel {
+  enter(event: Event) {
+    const { laps = 0 } = this.getState() ?? {};
+    super.enter(event);
+    this.updateState({ laps });
+  }
+
+  async acceptEvent(event: Event): Promise<boolean> {
+    this.updateState({ laps: (this.getState().laps ?? 0) + 1 });
+    return super.acceptEvent(event);
+  }
+}
+```
+
+*Since 0.8.0. Before, a node kept the previous visit's state.*
 
 ## Passing Data Between Nodes
 

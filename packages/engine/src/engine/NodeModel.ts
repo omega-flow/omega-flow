@@ -280,6 +280,31 @@ class NodeModel {
   }
 
   /**
+   * Called by the engine when a run moves onto this node, before the node is
+   * given the event (not on the start node, which no edge leads to, and not
+   * when a node that stayed pending is given a later event).
+   *
+   * The default clears the node's state, so every visit starts afresh: a
+   * node re-entered through a cycle in the graph must not act on what it
+   * recorded on an earlier visit (a `Wait` would otherwise find its earlier
+   * `waitStartsAt` and resolve at once). Override it to keep part of the
+   * state across visits, e.g. a loop counter:
+   *
+   * ```typescript
+   * enter(event: Event) {
+   *   const { laps = 0 } = this.getState() ?? {};
+   *   super.enter(event);
+   *   this.updateState({ laps });
+   * }
+   * ```
+   *
+   * @param _event - The event being processed when the run enters the node
+   */
+  enter(_event: Event): void {
+    this.setState({});
+  }
+
+  /**
    * Merges changes into the existing state (shallow merge).
    * @param changes - Object containing state properties to update
    */
