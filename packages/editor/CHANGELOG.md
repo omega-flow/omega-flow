@@ -1,5 +1,16 @@
 # @omega-flow/editor
 
+## 0.8.0
+
+### Minor Changes
+
+- [#101](https://github.com/omega-flow/omega-flow/pull/101) [`c076c5b`](https://github.com/omega-flow/omega-flow/commit/c076c5bd536ddfb776a498b1da552cb1d0bc23a1) Thanks [@fones](https://github.com/fones)! - A node added to the canvas is named after its type's display label, translated through `labelKey` like in the `NodesPanel` ("Trigger or Timeout", or "Wyzwalacz lub limit czasu" with Polish translations), instead of the raw type ("TriggerOrTimeout"). Names stay unique ("Action 2") and remain display-only. The `DetailPanel` header and type line also translate the type label now (they printed the raw `label`), and renaming an unnamed node starts from that label. New helper `defaultNodeName(nodeType, t, nodes)`. Nodes saved earlier keep their names.
+
+### Patch Changes
+
+- Updated dependencies [[`9a725fd`](https://github.com/omega-flow/omega-flow/commit/9a725fdba1a31fa8133d41155047167f1e3926ae)]:
+  - @omega-flow/types@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes
