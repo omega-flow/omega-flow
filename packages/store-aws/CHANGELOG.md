@@ -1,5 +1,13 @@
 # @omega-flow/store-aws
 
+## 0.9.0
+
+### Patch Changes
+
+- Updated dependencies [[`36a4fb8`](https://github.com/omega-flow/omega-flow/commit/36a4fb82fff7e88d2b1656106b052bb0cd47250c)]:
+  - @omega-flow/engine@0.9.0
+  - @omega-flow/types@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes
