@@ -124,8 +124,11 @@ interface InstanceStepPayload extends InstanceHookBase {
   toNodeId: string;
   fromNodeType?: string;  // e.g. "Condition"
   toNodeType?: string;
-  edgeId?: string;        // when exactly one edge connects the two nodes
+  edgeId?: string;        // the only edge joining the two nodes, or the one
+                          // whose sourceHandle is outcome.branch
   sourceHandle?: string;  // of that edge, e.g. "true" / "false"
+  firstEntry: boolean;    // the run had not been on toNodeId before (since 0.8.0)
+  firstEdgeUse: boolean;  // the run had not taken edgeId before (since 0.8.0)
   time: number;           // as recorded in the history
   outcome?: NodeOutcome;  // what fromNodeId reported (see Run History)
 }
@@ -143,6 +146,28 @@ interface InstanceEndedPayload extends InstanceHookBase {
 `onStep` reports the start node's own transition too (`start -> next`), so
 "passed this node in a period" can be counted per node from `toNodeId` and per
 edge from `edgeId` (or `fromNodeId -> toNodeId`).
+
+### Counting runs once per node
+
+A run that loops enters some nodes more than once. To count **runs** that
+passed a node or an edge, rather than visits, count `onInstanceStarted`'s
+`startNodeId`, then `toNodeId` only when `firstEntry` is true and `edgeId` only
+when `firstEdgeUse` is true:
+
+```typescript
+onInstanceStarted: ({ workflowId, startNodeId }) =>
+  stats.add(workflowId, { started: 1, [`n:${startNodeId}`]: 1 }),
+onStep: ({ workflowId, toNodeId, edgeId, firstEntry, firstEdgeUse }) =>
+  stats.add(workflowId, {
+    ...(firstEntry ? { [`n:${toNodeId}`]: 1 } : {}),
+    ...(edgeId && firstEdgeUse ? { [`e:${edgeId}`]: 1 } : {}),
+  }),
+```
+
+Both flags are judged from the run's kept history (`maxHistoryItems`): once
+items were dropped (`context.historyDropped > 0`), a node or edge seen only in
+dropped items counts as new again. This matches what the editor's
+`pathFromHistory` draws for the run.
 
 ## Re-driving a declined action
 

@@ -3,6 +3,7 @@ import {
   type Workflow,
   type Context,
   type ContextSubscription,
+  type WorkflowHistoryItem,
   WorkflowStatus,
   TIMEOUT_EVENT_TYPE,
 } from "@omega-flow/types";
@@ -242,6 +243,30 @@ export interface EndInstanceOptions {
 const ORPHANED_REASON = "orphaned";
 
 /**
+ * The edge a `step` history item took: the only edge joining its two nodes,
+ * or, when several do, the one whose `sourceHandle` is the step's reported
+ * `outcome.branch` (the rule of the editor's `pathFromHistory`). Undefined
+ * when that does not single one out.
+ */
+function stepEdge(
+  workflowDef: Workflow,
+  item: WorkflowHistoryItem
+): Workflow["flow"]["edges"][number] | undefined {
+  const edges = workflowDef.flow.edges.filter(
+    (e) => e.source === item.fromNodeId && e.target === item.toNodeId
+  );
+  if (edges.length <= 1) {
+    return edges[0];
+  }
+  const branch = item.outcome?.branch;
+  if (branch === undefined) {
+    return undefined;
+  }
+  const byBranch = edges.filter((e) => e.sourceHandle === branch);
+  return byBranch.length === 1 ? byBranch[0] : undefined;
+}
+
+/**
  * Result of `processEvent`.
  */
 export interface ProcessEventResult {
@@ -444,7 +469,25 @@ export class WorkflowManager {
     const history = context.history ?? [];
     const newCount =
       history.length + (context.historyDropped ?? 0) - historyFrom;
-    for (const item of history.slice(Math.max(0, history.length - newCount))) {
+    const firstNew = Math.max(0, history.length - newCount);
+    // Nodes entered and edges taken by the kept history before the item at
+    // hand, so onStep can say whether this run is there for the first time.
+    const seenNodes = new Set<string>();
+    const seenEdges = new Set<string>();
+    const edgeOfStep = (item: WorkflowHistoryItem) =>
+      stepEdge(workflowDef, item);
+    const markSeen = (item: WorkflowHistoryItem) => {
+      if (item.fromNodeId) seenNodes.add(item.fromNodeId);
+      if (item.toNodeId) seenNodes.add(item.toNodeId);
+      if (item.type === "step") {
+        const edge = edgeOfStep(item);
+        if (edge) seenEdges.add(edge.id);
+      }
+    };
+    for (const item of history.slice(0, firstNew)) {
+      markSeen(item);
+    }
+    for (const item of history.slice(firstNew)) {
       if (item.type === "started") {
         await this.callHook(
           "onInstanceStarted",
@@ -457,10 +500,12 @@ export class WorkflowManager {
           logger
         );
       } else if (item.type === "step" && item.fromNodeId && item.toNodeId) {
-        const edges = workflowDef.flow.edges.filter(
-          (e) => e.source === item.fromNodeId && e.target === item.toNodeId
-        );
-        const edge = edges.length === 1 ? edges[0] : undefined;
+        const edge = edgeOfStep(item);
+        // fromNodeId counts as entered: a capped history may have lost the
+        // item that brought the run there.
+        seenNodes.add(item.fromNodeId);
+        const firstEntry = !seenNodes.has(item.toNodeId);
+        const firstEdgeUse = edge ? !seenEdges.has(edge.id) : false;
         await this.callHook(
           "onStep",
           hooks.onStep,
@@ -472,6 +517,8 @@ export class WorkflowManager {
             toNodeType: nodeType(item.toNodeId),
             ...(edge ? { edgeId: edge.id } : {}),
             ...(edge?.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+            firstEntry,
+            firstEdgeUse,
             time: item.time,
             ...(item.outcome ? { outcome: item.outcome } : {}),
           },
@@ -496,6 +543,7 @@ export class WorkflowManager {
           logger
         );
       }
+      markSeen(item);
     }
   }
 

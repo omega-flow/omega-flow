@@ -264,6 +264,8 @@ describe("WorkflowManager lifecycle hooks", () => {
         fromNodeType: "Trigger",
         toNodeType: "Condition",
         edgeId: "e1",
+        firstEntry: true,
+        firstEdgeUse: true,
         time: expect.any(Number),
       });
       expect(calls[3].payload).toMatchObject({
@@ -280,6 +282,81 @@ describe("WorkflowManager lifecycle hooks", () => {
         endedAt: expect.any(Number),
         context: (await memory.getContexts(domain, "w", "client:1"))[0],
       });
+    });
+
+    it("onStep says whether a looping run enters a node or takes an edge again", async () => {
+      // start -> cond --true--> end
+      //           ^  --false--> paid (order.paid) -> upd (order.update) -> back to cond
+      // Two triggers on different events, so each lap parks on a node.
+      const trigger = (id, eventType) => ({
+        id,
+        type: "Trigger",
+        data: { params: { event: eventType } },
+        position: { x: 0, y: 0 },
+      });
+      const looping: Workflow = {
+        ...workflow,
+        flow: {
+          nodes: [
+            ...workflow.flow.nodes.filter((n) => ["start", "cond", "end"].includes(n.id)),
+            trigger("paid", "order.paid"),
+            trigger("upd", "order.update"),
+          ],
+          edges: [
+            { id: "e1", source: "start", target: "cond" },
+            { id: "eT", source: "cond", target: "end", sourceHandle: "true" },
+            { id: "eF", source: "cond", target: "paid", sourceHandle: "false" },
+            { id: "eP", source: "paid", target: "upd" },
+            { id: "eBack", source: "upd", target: "cond" },
+          ],
+        },
+      };
+      const manager = setup(recordingHooks(), looping);
+      const steps = () =>
+        calls
+          .filter((c) => c.hook === "onStep")
+          .map(({ payload: p }) => [`${p.fromNodeId}->${p.toNodeId}`, p.edgeId, p.firstEntry, p.firstEdgeUse]);
+      const send = async (type, n) => {
+        calls = [];
+        await manager.processEvent({ ...order("client:1", 50, `${type}-${n}`), type });
+        return steps();
+      };
+
+      expect(await send("order.create", 1)).toEqual([
+        ["start->cond", "e1", true, true],
+        ["cond->paid", "eF", true, true],
+      ]);
+      expect(await send("order.paid", 1)).toEqual([["paid->upd", "eP", true, true]]);
+      expect(await send("order.update", 1)).toEqual([
+        ["upd->cond", "eBack", false, true],
+        ["cond->paid", "eF", false, false],
+      ]);
+      expect(await send("order.paid", 2)).toEqual([["paid->upd", "eP", false, false]]);
+    });
+
+    it("onStep picks the edge by the reported branch when two edges join the same nodes", async () => {
+      // Both branches of the condition lead to `end`.
+      const joined: Workflow = {
+        ...workflow,
+        flow: {
+          nodes: workflow.flow.nodes.filter((n) => ["start", "cond", "end"].includes(n.id)),
+          edges: [
+            { id: "e1", source: "start", target: "cond" },
+            { id: "eT", source: "cond", target: "end", sourceHandle: "true" },
+            { id: "eF", source: "cond", target: "end", sourceHandle: "false" },
+          ],
+        },
+      };
+      const manager = setup(recordingHooks(), joined);
+      await manager.processEvent(order("client:1", 500));
+      await manager.processEvent(order("client:2", 50));
+      const toEnd = calls
+        .filter((c) => c.hook === "onStep" && c.payload.toNodeId === "end")
+        .map((c) => [c.payload.edgeId, c.payload.sourceHandle, c.payload.firstEdgeUse]);
+      expect(toEnd).toEqual([
+        ["eT", "true", true],
+        ["eF", "false", true],
+      ]);
     });
 
     it("fire after the context is persisted", async () => {

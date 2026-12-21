@@ -64,13 +64,26 @@ export interface InstanceStepPayload extends InstanceHookBase {
   /** Type of the node the instance moved to */
   toNodeType?: string;
   /**
-   * Id of the edge that was taken, when exactly one edge connects the two
-   * nodes (absent if several do, e.g. both branches of a condition point at
-   * the same node).
+   * Id of the edge that was taken: the only edge connecting the two nodes,
+   * or, when several do (e.g. both branches of a condition point at the same
+   * node), the one whose `sourceHandle` is `outcome.branch`. Absent when that
+   * does not single out one edge.
    */
   edgeId?: string;
   /** Source handle of that edge (e.g. `"true"` / `"false"` of a condition) */
   sourceHandle?: string;
+  /**
+   * True when this run had not been on `toNodeId` before this step, so a
+   * host can count "runs that passed a node" once per run even when the run
+   * loops. Judged from the kept history: once `context.historyDropped > 0`
+   * a node seen only in dropped items counts as entered again.
+   */
+  firstEntry: boolean;
+  /**
+   * True when this run had not taken `edgeId` before (false without an
+   * `edgeId`). Same caveat on a capped history as `firstEntry`.
+   */
+  firstEdgeUse: boolean;
   /** When the transition happened (epoch ms), as recorded in the history */
   time: number;
   /** What the node the instance left reported doing (see `NodeOutcome`) */

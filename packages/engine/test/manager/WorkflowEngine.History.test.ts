@@ -210,6 +210,8 @@ describe("WorkflowManager: richer run history", () => {
     await manager.processEvent(createResumeEvent({ ...ref, nodeId: "send" }));
     [ctx] = await memory.getContexts(domain, "cond", "client:1");
     expect(steps.map((s) => `${s.fromNodeId}->${s.toNodeId}`)).toEqual(["send->end"]);
+    // `send` was entered in a dropped item; `end` is new for this run.
+    expect(steps[0]).toMatchObject({ firstEntry: true });
     expect(ended).toHaveLength(1);
     expect(ctx.history).toHaveLength(3);
     expect(ctx.historyDropped).toBe(7);
