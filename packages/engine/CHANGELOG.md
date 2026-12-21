@@ -1,5 +1,16 @@
 # @omega-flow/engine
 
+## 0.9.0
+
+### Minor Changes
+
+- [#97](https://github.com/omega-flow/omega-flow/pull/97) [`36a4fb8`](https://github.com/omega-flow/omega-flow/commit/36a4fb82fff7e88d2b1656106b052bb0cd47250c) Thanks [@fones](https://github.com/fones)! - `onStep` lifecycle hook: new `firstEntry` and `firstEdgeUse` flags tell whether the run enters `toNodeId` / takes `edgeId` for the first time, so hosts can count runs per node and edge once even when a run loops. `edgeId` is now also resolved when several edges join the same two nodes, by the step's `outcome.branch` (as `pathFromHistory` does).
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @omega-flow/types@0.9.0
+
 ## 0.8.0
 
 ### Minor Changes
