@@ -32,7 +32,11 @@ export type {
   ScopeNamespaceLoader,
   ScopeLoaderContext,
 } from "./engine/scopeExtensions";
-export type { WorkflowModelOptions } from "./engine/WorkflowModel";
+export {
+  type WorkflowModelOptions,
+  DEFAULT_MAX_STEPS_PER_EVENT,
+  STEP_LIMIT_REASON,
+} from "./engine/WorkflowModel";
 
 // Node helpers
 export {

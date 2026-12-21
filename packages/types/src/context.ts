@@ -60,7 +60,9 @@ export interface WorkflowHistoryItem {
    * - `step`: the instance moved from `fromNodeId` to `toNodeId`.
    * - `completed`: the instance ran off the end of the graph at `fromNodeId`.
    * - `ended`: the instance was ended without running to the end of the
-   *   graph — its node was deleted (`reason: "orphaned"`) or the host ended it.
+   *   graph — its node was deleted (`reason: "orphaned"`), one event drove it
+   *   through too many transitions (`reason: "step_limit"`, a cycle that never
+   *   parks), or the host ended it.
    * - `outcome`: the node at `fromNodeId` reported an outcome (e.g. a
    *   declined action) but the instance stayed on it.
    */
@@ -108,7 +110,9 @@ export interface Context {
   /**
    * Set when the instance was ended (`isCompleted: true`) without running to
    * the end of the graph: `"orphaned"` when the node it was parked on no
-   * longer exists, otherwise the reason the host passed when ending it.
+   * longer exists, `"step_limit"` when one event drove it through more than
+   * `maxStepsPerEvent` transitions, otherwise the reason the host passed when
+   * ending it.
    */
   endReason?: string;
   /**

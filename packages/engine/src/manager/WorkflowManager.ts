@@ -179,6 +179,17 @@ export interface WorkflowManagerConfig {
    * `context.historyDropped` counts them. Unset or `0`: no cap (default).
    */
   maxHistoryItems?: number;
+  /**
+   * Cap on the transitions one event may drive one instance through. A graph
+   * drawn with a cycle that never parks (e.g. a node that accepts the event
+   * being processed leads back into the cycle) would otherwise loop forever
+   * inside `processEvent`. When the cap is reached the instance is ended
+   * where it stands (`endReason: "step_limit"`, an `ended` history item,
+   * `onInstanceEnded` with `reason: "step_limit"`) and an
+   * `instance.step_limit` error is logged; `processEvent` returns normally.
+   * Default `100`; `0` turns the guard off.
+   */
+  maxStepsPerEvent?: number;
 }
 
 /**
@@ -304,6 +315,8 @@ export class WorkflowManager {
     | ((context: NodeServicesContext) => LifecycleHooks);
   /** See {@link WorkflowManagerConfig.maxHistoryItems} */
   private maxHistoryItems?: number;
+  /** See {@link WorkflowManagerConfig.maxStepsPerEvent} */
+  private maxStepsPerEvent?: number;
 
   /**
    * Creates a new WorkflowManager instance.
@@ -321,6 +334,7 @@ export class WorkflowManager {
     this.scopeExtensions = config.scopeExtensions;
     this.lifecycleHooks = config.lifecycleHooks;
     this.maxHistoryItems = config.maxHistoryItems;
+    this.maxStepsPerEvent = config.maxStepsPerEvent;
   }
 
   /**
@@ -345,6 +359,9 @@ export class WorkflowManager {
       {
         scopeExtensions,
         ...(this.maxHistoryItems ? { maxHistoryItems: this.maxHistoryItems } : {}),
+        ...(this.maxStepsPerEvent !== undefined
+          ? { maxStepsPerEvent: this.maxStepsPerEvent }
+          : {}),
         ...(beforeStart
           ? {
               startGate: async (event: Event) =>

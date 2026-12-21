@@ -132,6 +132,13 @@ interface WorkflowManagerConfig {
   lifecycleHooks?:
     | LifecycleHooks
     | ((context: NodeServicesContext) => LifecycleHooks);
+
+  // Cap on the history items kept per instance -> see Run History.
+  maxHistoryItems?: number;
+
+  // Cap on the transitions one event may drive one instance through
+  // (default 100, 0 = off) -> see Cycles below.
+  maxStepsPerEvent?: number;
 }
 ```
 
@@ -447,6 +454,39 @@ acceptEvent(event)
     │           (continues until false or completed)
 ```
 
+### Cycles
+
+Edges may lead back to an earlier node, so a run can loop
+(`start -> cond --false--> wait (1 min) -> cond`). Two rules keep one event
+from running an instance round such a cycle forever:
+
+1. **A node's state is reset when the run enters it again.** Every move onto
+   a node calls `NodeModel.enter(event)`, which clears the node's state by
+   default. A re-entered `Wait` therefore starts a new wait (and schedules a
+   new timeout) instead of resolving at once on the previous visit's
+   `waitStartsAt`; `TriggerOrTimeout` likewise. A node that stays pending
+   keeps its state between events (a declined action re-driven later is not
+   re-entered). Custom nodes can keep part of their state across visits by
+   overriding `enter` — see
+   [Custom Nodes (Engine)](./engine-custom-nodes#state-on-re-entry-cycles).
+2. **A per-event step cap ends a run that still loops.** Some cycles never
+   park, whatever the state: a `Trigger` on the very event type being
+   processed, or a `Condition` ↔ `Action` loop with no waiting node. After
+   `maxStepsPerEvent` transitions (default `100`) for one event the instance
+   is ended where it stands: `isCompleted: true`, `endReason: "step_limit"`,
+   an `ended` history item, `onInstanceEnded` with `reason: "step_limit"`,
+   and an `instance.step_limit` error in the log. `processEvent` returns
+   normally, so a queue consumer acknowledges the message instead of
+   redelivering it into the same loop. Set `maxStepsPerEvent: 0` to turn the
+   guard off.
+
+The cap counts transitions per event and per instance, not over the life of
+the instance: a loop that parks on a `Wait` each lap can run indefinitely,
+a few steps per timeout. Nodes run before the cap is reached have run, so
+actions in a never-parking cycle execute up to about half the cap times —
+lower it if a run's actions are costly. `WorkflowModel` takes the same
+option (`new WorkflowModel(def, models, services, { maxStepsPerEvent })`).
+
 ## Workflow Frequency
 
 Control how often subjects can enter workflows:
@@ -596,6 +636,7 @@ filter and aggregate on it:
 | `instance.skipped` | debug | The workflow is disabled, or frequency blocked a new instance |
 | `instance.orphaned` | warn | An instance was offered an event while parked on a deleted node; it is ended |
 | `instance.ended` | info | An instance was ended where it stood (`meta.reason`: `orphaned` or the host's reason) |
+| `instance.step_limit` | error | One event drove an instance through `maxStepsPerEvent` transitions (a cycle that never parks); it is ended with `endReason: "step_limit"` |
 | `instance.rearm_failed` | warn | `rearmOverdueWaits` could not re-schedule one instance's timers |
 | `instance.end_failed` | warn | `endInstancesOnNode` / `endInstance` could not save an ended context |
 | `instance.error` | error | A node threw while starting, resuming or on delivery |
