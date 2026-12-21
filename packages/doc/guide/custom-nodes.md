@@ -26,10 +26,12 @@ interface NodeTypeDefinition {
   // Unique identifier (e.g., "MyCustomNode")
   type: string;
 
-  // Display name in the nodes panel
+  // Display name in the nodes and detail panels; also the default name
+  // (`data.name`) of a node dropped on the canvas ("My Node", "My Node 2")
   label: string;
 
-  // Optional translation key for the label (falls back to `label`)
+  // Optional translation key for the label (falls back to `label`); the
+  // translated label is used everywhere `label` is, new node names included
   labelKey?: string;
 
   // Optional description/tooltip

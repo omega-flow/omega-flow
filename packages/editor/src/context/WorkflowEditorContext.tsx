@@ -21,7 +21,8 @@ import type {
   WorkflowEditorProps,
 } from "./types";
 import { defaultNodeTypes } from "../nodes";
-import { uniqueNodeName } from "../utils/nodeName";
+import { defaultNodeName } from "../utils/nodeName";
+import { useTranslation } from "../i18n/TranslationContext";
 import { isEditNodeChange } from "../utils/nodeChanges";
 
 // Action types for reducer
@@ -288,6 +289,7 @@ export function WorkflowEditorProvider({
     { workflow, nodeTypes },
     ({ workflow, nodeTypes }) => createInitialState(workflow, nodeTypes)
   );
+  const t = useTranslation();
 
   // Load workflow when prop changes
   useEffect(() => {
@@ -347,15 +349,16 @@ export function WorkflowEditorProvider({
         position,
         data: {
           ...nodeTypeDef.defaultData,
-          // Unique default name ("Action", "Action 2", …) so the node's
-          // state is addressable from other nodes via {{state.<name>.…}}
-          name: uniqueNodeName(type, state.nodes),
+          // Unique default name: the node type's display label, translated
+          // ("Action", "Action 2", …; "Akcja 2" with Polish translations).
+          // Names are display-only (state references use the node id).
+          name: defaultNodeName(nodeTypeDef, t, state.nodes),
         },
       };
 
       dispatch({ type: "ADD_NODE", payload: newNode });
     },
-    [state.nodeTypes, state.nodes, readOnly]
+    [state.nodeTypes, state.nodes, readOnly, t]
   );
 
   const updateNode = useCallback(

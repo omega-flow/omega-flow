@@ -67,7 +67,7 @@ A `NodeTypeDefinition` is the editor-side counterpart. It declares how the node 
 ```typescript
 interface NodeTypeDefinition {
   type: string;                                  // matches the engine NodeModel
-  label: string;                                 // shown in the NodesPanel
+  label: string;                                 // shown in the panels; default name of new nodes
   labelKey?: string;                             // translation key for label
   description?: string;
   descriptionKey?: string;                       // translation key for description

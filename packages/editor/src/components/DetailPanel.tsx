@@ -2,7 +2,7 @@ import { useWorkflowEditorContext } from "../context/WorkflowEditorContext";
 import React, { useEffect, useState } from "react";
 import { useSelectedNode } from "../hooks/useSelectedNode";
 import { useTranslation } from "../i18n";
-import { getNodeName } from "../utils/nodeName";
+import { resolveTranslation } from "../i18n/resolve";
 import type { DetailPanelProps } from "../context/types";
 
 const panelStyle: React.CSSProperties = {
@@ -112,7 +112,7 @@ const fieldsetStyle: React.CSSProperties = {
  * Panel for editing the properties of the selected node.
  *
  * The header shows the node's display name (`data.name`, falling back to the
- * type label) with inline renaming: a pencil appears on hover, click to
+ * type label translated through `labelKey`) with inline renaming: a pencil appears on hover, click to
  * edit, Enter/blur commits, Escape cancels. Names are display-only — dynamic
  * value references always use the node id, so renaming is always safe.
  *
@@ -148,11 +148,14 @@ export function DetailPanel({
   }
 
   const DetailComponent = nodeType.DetailComponent;
+  // The type's display label, translated like in the NodesPanel.
+  const typeLabel =
+    resolveTranslation(t, nodeType.labelKey, nodeType.label) ?? nodeType.type;
   const displayName =
     typeof selectedNode.data?.name === "string" &&
     selectedNode.data.name.trim() !== ""
       ? selectedNode.data.name.trim()
-      : nodeType.label;
+      : typeLabel;
 
   const commitName = () => {
     if (editingName !== null) {
@@ -176,7 +179,7 @@ export function DetailPanel({
               type="text"
               autoFocus
               value={editingName}
-              placeholder={nodeType.label}
+              placeholder={typeLabel}
               onChange={(e) => setEditingName(e.target.value)}
               onBlur={commitName}
               onKeyDown={(e) => {
@@ -192,7 +195,7 @@ export function DetailPanel({
               <button
                 type="button"
                 title={t("panels.detail.renameTitle")}
-                onClick={() => setEditingName(getNodeName(selectedNode))}
+                onClick={() => setEditingName(displayName)}
                 style={{
                   ...pencilButtonStyle,
                   visibility: headerHovered ? "visible" : "hidden",
@@ -203,7 +206,7 @@ export function DetailPanel({
               )}
             </div>
           )}
-          {showNodeType && <div style={nodeTypeStyle}>{nodeType.label}</div>}
+          {showNodeType && <div style={nodeTypeStyle}>{typeLabel}</div>}
           {showNodeId && <div style={nodeIdStyle}>{selectedNode.id}</div>}
         </div>
         {!readOnly && (

@@ -88,17 +88,29 @@ describe("DynamoDBWorkflowMemory instance queries", () => {
         TableName: TABLE,
         IndexName: WF_INDEX,
         KeyConditionExpression:
-          "domainWorkflow = :domainWorkflow AND startedAt BETWEEN :startedFrom AND :startedTo",
-        FilterExpression: "startedAt < :startedTo AND isCompleted = :isCompleted",
+          "domainWorkflow = :domainWorkflow AND startedAt BETWEEN :startedFrom AND :startedLast",
+        // No filter on `startedAt`: DynamoDB rejects a filter on a key attribute.
+        FilterExpression: "isCompleted = :isCompleted",
         ExpressionAttributeValues: {
           ":domainWorkflow": "acme#wf-1",
           ":startedFrom": 100,
-          ":startedTo": 300,
+          ":startedLast": 299,
           ":isCompleted": false,
         },
         ScanIndexForward: false,
         ExclusiveStartKey: undefined,
       });
+    });
+
+    it("reads nothing for an empty closed range", async () => {
+      ddbMock.on(QueryCommand).resolves({ Items: [] });
+      const memory = memoryWith(WF_INDEX);
+      const page = await memory.findContextsPage("acme", {
+        workflowId: "wf-1",
+        startedAt: { from: 300, to: 300 },
+      });
+      expect(page.items).toEqual([]);
+      expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(0);
     });
 
     it("uses one-sided key conditions for an open range", async () => {
