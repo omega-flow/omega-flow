@@ -1,5 +1,14 @@
 # @omega-flow/store-aws
 
+## 0.8.0
+
+### Patch Changes
+
+- [#101](https://github.com/omega-flow/omega-flow/pull/101) [`c076c5b`](https://github.com/omega-flow/omega-flow/commit/c076c5bd536ddfb776a498b1da552cb1d0bc23a1) Thanks [@fones](https://github.com/fones)! - Fix instance queries on the workflow and active-instances GSIs with a closed `startedAt` range (`from` and `to` together): DynamoDB rejected them because `startedAt`, a key of the index, was also used in a filter expression. The key condition is now `startedAt BETWEEN from AND to - 1` (`to` stays exclusive); an empty range returns no items without a read.
+- Updated dependencies [[`9a725fd`](https://github.com/omega-flow/omega-flow/commit/9a725fdba1a31fa8133d41155047167f1e3926ae)]:
+  - @omega-flow/engine@0.8.0
+  - @omega-flow/types@0.8.0
+
 ## 0.7.0
 
 ### Minor Changes
