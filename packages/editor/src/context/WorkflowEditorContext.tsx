@@ -8,8 +8,8 @@ import React, {
 } from "react";
 import type { Node, Edge, Workflow, WorkflowOptions } from "@omega-flow/types";
 import {
-  applyNodeChanges,
-  applyEdgeChanges,
+  NodeChangeset,
+  EdgeChangeset,
   type NodeChange,
   type EdgeChange,
   type Connection,
@@ -203,7 +203,7 @@ function reducer(state: WorkflowEditorState, action: Action): WorkflowEditorStat
       return { ...state, isDirty: false };
 
     case "APPLY_NODE_CHANGES": {
-      const newNodes = applyNodeChanges(action.payload, state.nodes);
+      const newNodes = new NodeChangeset(action.payload).applyTo(state.nodes);
       // Check for selection changes
       // Process selections first, then deselections, to handle the case where
       // ReactFlow sends deselect of old node after select of new node
@@ -241,7 +241,7 @@ function reducer(state: WorkflowEditorState, action: Action): WorkflowEditorStat
     }
 
     case "APPLY_EDGE_CHANGES": {
-      const newEdges = applyEdgeChanges(action.payload, state.edges);
+      const newEdges = new EdgeChangeset(action.payload).applyTo(state.edges);
       const hasDirtyChange = action.payload.some((c) => c.type === "remove");
       return {
         ...state,
@@ -445,11 +445,10 @@ export function WorkflowEditorProvider({
   }, []);
 
   const onNodesChange = useCallback(
-    (changes: unknown[]) => {
+    (changes: NodeChangeset) => {
       // Read-only: keep view bookkeeping (selection, measuring), drop edits.
-      const applied = readOnly
-        ? (changes as NodeChange[]).filter((c) => !isEditNodeChange(c))
-        : (changes as NodeChange[]);
+      const all: NodeChange[] = changes.toArray();
+      const applied = readOnly ? all.filter((c) => !isEditNodeChange(c)) : all;
       if (applied.length === 0) return;
       dispatch({ type: "APPLY_NODE_CHANGES", payload: applied });
     },
@@ -457,10 +456,9 @@ export function WorkflowEditorProvider({
   );
 
   const onEdgesChange = useCallback(
-    (changes: unknown[]) => {
-      const applied = readOnly
-        ? (changes as EdgeChange[]).filter((c) => c.type === "select")
-        : (changes as EdgeChange[]);
+    (changes: EdgeChangeset) => {
+      const all: EdgeChange[] = changes.toArray();
+      const applied = readOnly ? all.filter((c) => c.type === "select") : all;
       if (applied.length === 0) return;
       dispatch({ type: "APPLY_EDGE_CHANGES", payload: applied });
     },

@@ -496,8 +496,8 @@ interface WorkflowEditorActions {
   registerNodeType: (definition: NodeTypeDefinition) => void;
   getWorkflow: () => Workflow;
   markClean: () => void;
-  onNodesChange: (changes: unknown[]) => void;
-  onEdgesChange: (changes: unknown[]) => void;
+  onNodesChange: (changes: NodeChangeset) => void; // from @xyflow/react
+  onEdgesChange: (changes: EdgeChangeset) => void; // from @xyflow/react
   onConnect: (connection: unknown) => void;
 }
 ```

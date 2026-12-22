@@ -18,7 +18,7 @@ pnpm add @omega-flow/editor @omega-flow/types @xyflow/react
 The editor package has the following peer dependencies:
 - `react` >= 18
 - `react-dom` >= 18
-- `@xyflow/react` >= 12
+- `@xyflow/react` >= 13
 
 ## Basic Setup
 
@@ -98,7 +98,7 @@ function EditorCanvas() {
         onDrop={onDrop}
         nodeTypes={reactFlowNodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={{ padding: "8%" }}
       >
         <Background />
         <Controls />

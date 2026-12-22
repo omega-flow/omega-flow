@@ -90,7 +90,7 @@ function EditorCanvas() {
           onDrop={onDrop}
           nodeTypes={reactFlowNodeTypes}
           fitView
-          fitViewOptions={{ padding: 0.2 }}
+          fitViewOptions={{ padding: "8%" }}
         >
           <Background />
           <Controls />
