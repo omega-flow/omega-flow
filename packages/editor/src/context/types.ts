@@ -7,7 +7,7 @@ import type {
   StateFieldDefinition,
   StateFieldsDeclaration,
 } from "@omega-flow/types";
-import type { NodeProps } from "@xyflow/react";
+import type { NodeProps, NodeChangeset, EdgeChangeset } from "@xyflow/react";
 import type { TranslationFunction, TranslationDictionary } from "../i18n/types";
 
 /**
@@ -180,9 +180,9 @@ export interface WorkflowEditorActions {
   markClean: () => void;
 
   /** Handle ReactFlow node changes */
-  onNodesChange: (changes: unknown[]) => void;
+  onNodesChange: (changes: NodeChangeset) => void;
   /** Handle ReactFlow edge changes */
-  onEdgesChange: (changes: unknown[]) => void;
+  onEdgesChange: (changes: EdgeChangeset) => void;
   /** Handle ReactFlow connections */
   onConnect: (connection: unknown) => void;
 }
