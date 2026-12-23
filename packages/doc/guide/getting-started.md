@@ -27,6 +27,8 @@ pnpm add @omega-flow/editor @omega-flow/types @xyflow/react
 pnpm add @omega-flow/engine @omega-flow/types
 ```
 
+In TypeScript, also add `pnpm add -D @xyflow/react`: the `Node` and `Edge` types come from React Flow, which `@omega-flow/types` lists as an optional peer dependency. Nothing from it runs at runtime.
+
 ## Quick Start: Visual Editor
 
 The editor is built directly on top of [React Flow](https://reactflow.dev) (`@xyflow/react`) — there's no wrapper hiding it. Anything React Flow exposes (custom edges, mini-map, viewport controls, selection, snapping, custom interaction handlers, etc.) works as documented in the React Flow docs.

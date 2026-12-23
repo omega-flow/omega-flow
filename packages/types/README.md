@@ -12,6 +12,8 @@ This package contains the type definitions and [Ajv](https://ajv.js.org/) JSON S
 pnpm add @omega-flow/types
 ```
 
+The `Node` and `Edge` types come from React Flow, so `@xyflow/react` (>= 13) is an optional peer dependency. Nothing from it runs at runtime. With the editor you already have it. In a TypeScript project without the editor, add it as a dev dependency (`pnpm add -D @xyflow/react`) so `Node` and `Edge` resolve. Without it, TypeScript reports an error, or treats them as `any` if `skipLibCheck` is on.
+
 ## Usage
 
 ```typescript
