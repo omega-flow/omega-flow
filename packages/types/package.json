@@ -42,8 +42,15 @@
     "test": "jest --passWithNoTests",
     "test:coverage": "jest --coverage --passWithNoTests"
   },
-  "devDependencies": {},
-  "dependencies": {
+  "devDependencies": {
     "@xyflow/react": "catalog:"
+  },
+  "peerDependencies": {
+    "@xyflow/react": "^13.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@xyflow/react": {
+      "optional": true
+    }
   }
 }
