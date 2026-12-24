@@ -45,9 +45,9 @@
     "jest": "^30.5.2",
     "only-allow": "^1.2.2",
     "publint": "^0.3.25",
-    "rimraf": "^6.1.5",
+    "rimraf": "^6.1.6",
     "ts-jest": "^29.4.15",
-    "tsdown": "^0.23.10",
+    "tsdown": "^0.23.11",
     "typescript": "^6.0.3"
   }
 }
