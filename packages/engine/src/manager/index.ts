@@ -7,7 +7,9 @@ export {
   type ScheduledDelivery,
   type InstanceRef,
   type EndInstanceOptions,
+  type RetryableErrorInfo,
 } from "./WorkflowManager";
+export { ProcessEventError, type ProcessEventFailure } from "./ProcessEventError";
 export { type WorkflowStore } from "./WorkflowStore";
 export {
   type WorkflowMemory,

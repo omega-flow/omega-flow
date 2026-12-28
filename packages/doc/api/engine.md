@@ -27,6 +27,7 @@ new WorkflowManager(config: WorkflowManagerConfig)
 | `scopeExtensions` | `ScopeExtensions \| ((context: NodeServicesContext) => ScopeExtensions)` *(optional)* | Host namespaces added to the [dynamic value](/guide/dynamic-values) resolution scope. Function values are lazy (possibly async) loaders run only when referenced, at most once per event per instance. `event` / `trigger` / `state` cannot be overridden. A function for the whole option is called like `nodeServices`. See [Scope Extensions](/guide/scope-extensions) |
 | `lifecycleHooks` | `LifecycleHooks \| ((context: NodeServicesContext) => LifecycleHooks)` *(optional, since 0.5.0)* | Instance lifecycle hooks: `beforeStartInstance` (may refuse a start; a refusal logs `instance.skipped` with the hook's reason and saves no context), `onInstanceStarted`, `onStep`, `onInstanceEnded` (fire after the context is saved). A function is called like `nodeServices`. See [Lifecycle Hooks](/guide/lifecycle-hooks) |
 | `maxStepsPerEvent` | `number` *(optional, since 0.8.0)* | Cap on the transitions one event may drive one instance through. Reaching it ends the instance where it stands (`endReason: "step_limit"`) and logs `instance.step_limit` (error), instead of looping forever in a cycle that never parks. Default `100` (`DEFAULT_MAX_STEPS_PER_EVENT`); `0` turns it off. See [Cycles](/guide/engine-execution#cycles) |
+| `isRetryableError` | `(error, info) => boolean` *(optional, since 0.11.0)* | Whether an error that stopped one workflow makes `processEvent` reject so the event is delivered again. `info.retryable` is the engine's own answer. See [Error Handling](/guide/engine-execution#error-handling) |
 
 ### Methods
 
@@ -45,6 +46,12 @@ Process an event — the single entry point for every incoming message:
 - With a `subscriptionStore` configured, matching subscriptions are then
   looked up and one delivery copy per subscriber is scheduled through the
   `workflowScheduler` (delay 0)
+
+**Rejects** with `ProcessEventError` *(since 0.11.0)* when a workflow failed for
+a retryable reason, after the other workflows were handled. Its `failures`
+list `{ workflowId, error }`, `cause` is the first error. Hand the same event
+to `processEvent` again; see
+[Error Handling](/guide/engine-execution#error-handling).
 
 **Returns** `ProcessEventResult`:
 
@@ -71,8 +78,8 @@ implementation details, listed here only to explain the observable behavior:
   instance; it never starts new instances and never touches any other
   instance. The delivery is dropped with a log (`delivered: false`) when the
   workflow or instance is gone, the instance already completed, or it is no
-  longer parked on the node recorded in `event.delivery.nodeId` — this makes
-  redelivery idempotent.
+  longer parked on the node recorded in `event.delivery.nodeId`, or it already
+  got this subscription delivery — this makes redelivery idempotent.
 :::
 
 #### listInstancesOnNode

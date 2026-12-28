@@ -3,9 +3,11 @@ import {
   type Workflow,
   type Context,
   type ContextSubscription,
+  type EventRef,
   type WorkflowHistoryItem,
   WorkflowStatus,
   TIMEOUT_EVENT_TYPE,
+  RESUME_EVENT_TYPE,
 } from "@omega-flow/types";
 import type { WorkflowStore } from "./WorkflowStore";
 import {
@@ -27,7 +29,10 @@ import {
   type Subscription,
   type SubscriptionStore,
 } from "./SubscriptionStore";
+import { ProcessEventError, type ProcessEventFailure } from "./ProcessEventError";
+import { startedInstanceId } from "./instanceId";
 import WorkflowModel from "../engine/WorkflowModel";
+import { infrastructure, isRetryable } from "../engine/retryable";
 import type NodeModel from "../engine/NodeModel";
 import { type Logger, defaultLogger } from "../engine/Logger";
 import type { ScopeExtensions } from "../engine/scopeExtensions";
@@ -46,6 +51,19 @@ function errorMeta(error: unknown): Record<string, unknown> {
     return { name: error.name, message: error.message, stack: error.stack };
   }
   return { message: String(error) };
+}
+
+/** Whether `ref` names this very event (see `Context.lastEvent`). */
+function isSameEvent(ref: EventRef | undefined, event: Event): boolean {
+  return ref !== undefined && ref.id === event.id && ref.time === event.time;
+}
+
+/** What `WorkflowManagerConfig.isRetryableError` is told about an error. */
+export interface RetryableErrorInfo {
+  event: Event;
+  workflowId: string;
+  /** The engine's own answer */
+  retryable: boolean;
 }
 
 /**
@@ -191,6 +209,23 @@ export interface WorkflowManagerConfig {
    * Default `100`; `0` turns the guard off.
    */
   maxStepsPerEvent?: number;
+  /**
+   * Decide whether an error that stopped one workflow makes `processEvent`
+   * reject (after the other workflows were handled), so that the transport
+   * delivers the event again. Without it `info.retryable` decides:
+   *
+   * - true for failures of the memory, the subscription store and the
+   *   scheduler, and for a throwing `beforeStartInstance`;
+   * - false for errors thrown by nodes and by invalid definitions, which
+   *   would fail the same way again;
+   * - an error with a boolean `retryable` property says it itself (see
+   *   `RetryableError`).
+   *
+   * Return `false` always to only log errors, as before 0.11.0: the event is
+   * then lost for the failed workflow. Events addressed to one instance
+   * (`event.delivery`) are not affected; their errors always propagate.
+   */
+  isRetryableError?: (error: unknown, info: RetryableErrorInfo) => boolean;
 }
 
 /**
@@ -342,6 +377,8 @@ export class WorkflowManager {
   private maxHistoryItems?: number;
   /** See {@link WorkflowManagerConfig.maxStepsPerEvent} */
   private maxStepsPerEvent?: number;
+  /** See {@link WorkflowManagerConfig.isRetryableError} */
+  private isRetryableError?: WorkflowManagerConfig["isRetryableError"];
 
   /**
    * Creates a new WorkflowManager instance.
@@ -360,6 +397,7 @@ export class WorkflowManager {
     this.lifecycleHooks = config.lifecycleHooks;
     this.maxHistoryItems = config.maxHistoryItems;
     this.maxStepsPerEvent = config.maxStepsPerEvent;
+    this.isRetryableError = config.isRetryableError;
   }
 
   /**
@@ -391,15 +429,17 @@ export class WorkflowManager {
           ? {
               startGate: async (event: Event) =>
                 startRefusalReason(
-                  await beforeStart({
-                    domain: context.domain,
-                    subjectId: context.subjectId,
-                    workflowId: context.workflowId,
-                    instanceId: model.instanceId,
-                    event,
-                    workflow: workflowDef,
-                    startNodeId: model.getStartNode()?.getId() ?? "",
-                  })
+                  await infrastructure(() =>
+                    beforeStart({
+                      domain: context.domain,
+                      subjectId: context.subjectId,
+                      workflowId: context.workflowId,
+                      instanceId: model.instanceId,
+                      event,
+                      workflow: workflowDef,
+                      startNodeId: model.getStartNode()?.getId() ?? "",
+                    })
+                  )
                 ),
             }
           : {}),
@@ -613,6 +653,12 @@ export class WorkflowManager {
    *   is scheduled through the workflowScheduler (delay 0) — the copy comes
    *   back through `processEvent` in the subscriber's own ordering scope.
    *
+   * When a workflow fails for a retryable reason (see
+   * {@link WorkflowManagerConfig.isRetryableError}), the others are still
+   * handled and then the call rejects with a {@link ProcessEventError}. Hand
+   * the same event (same `id` and `time`) to `processEvent` again: instances
+   * that already handled it are skipped, and it does not start a second one.
+   *
    * @param event - The event to process
    * @returns What happened: `delivered` for delivery copies, `deliveries`
    *          scheduled for matched subscriptions
@@ -638,6 +684,8 @@ export class WorkflowManager {
 
     // Get all workflow definitions for this domain
     const workflows = await this.workflowStore.getAllWorkflows(domain);
+
+    const failures: ProcessEventFailure[] = [];
 
     // Process each workflow that should handle this event
     for (const workflowDef of workflows) {
@@ -667,15 +715,27 @@ export class WorkflowManager {
           logger
         );
       } catch (error) {
+        const byDefault = isRetryable(error);
+        const retryable = this.isRetryableError
+          ? this.isRetryableError(error, {
+              event,
+              workflowId: workflowDef.id,
+              retryable: byDefault,
+            })
+          : byDefault;
         logger.error("workflow.error", {
           domain,
           subjectId,
           workflowId: workflowDef.id,
           eventId: event.id,
           eventType: event.type,
+          retryable,
           error: errorMeta(error),
         });
         // Continue processing other workflows even if one fails
+        if (retryable) {
+          failures.push({ workflowId: workflowDef.id, error });
+        }
       }
     }
 
@@ -684,6 +744,10 @@ export class WorkflowManager {
     // message; duplicate schedules are absorbed by transport dedup and
     // deliverEvent's idempotency.
     const deliveries = await this.scheduleDeliveries(event, logger);
+
+    if (failures.length > 0) {
+      throw new ProcessEventError(event, failures);
+    }
     return { deliveries };
   }
 
@@ -744,18 +808,36 @@ export class WorkflowManager {
     logger: Logger
   ): Promise<void> {
     // Load all existing contexts for this workflow and subject
-    const contexts = await this.workflowMemory.getContexts(
-      domain,
-      workflowDef.id,
-      subjectId
+    const contexts = await infrastructure(() =>
+      this.workflowMemory.getContexts(domain, workflowDef.id, subjectId)
     );
 
-    // Separate active and completed instances
-    const activeContexts = contexts.filter((ctx) => !ctx.isCompleted);
-    const completedContexts = contexts.filter((ctx) => ctx.isCompleted);
+    // Separate the instances that were active when this event first arrived
+    // from the completed ones. An instance this event already completed (an
+    // earlier delivery of it) was active then, and the frequency rules must
+    // see it that way or a redelivery could start another instance.
+    const wasActive = (ctx: Context) =>
+      !ctx.isCompleted || isSameEvent(ctx.lastEvent, event);
+    const activeContexts = contexts.filter(wasActive);
+    const completedContexts = contexts.filter((ctx) => !wasActive(ctx));
+
+    const skipProcessed = (instanceId: string) =>
+      logger.info("instance.skipped", {
+        domain,
+        subjectId,
+        workflowId: workflowDef.id,
+        instanceId,
+        eventId: event.id,
+        eventType: event.type,
+        reason: "already_processed",
+      });
 
     // Process all active instances with this event
     for (const context of activeContexts) {
+      if (isSameEvent(context.lastEvent, event)) {
+        skipProcessed(context.instanceId);
+        continue;
+      }
       await this.resumeWorkflowInstance(
         workflowDef,
         context,
@@ -774,6 +856,21 @@ export class WorkflowManager {
       return;
     }
 
+    // An earlier delivery of this event already started its instance.
+    const instanceId = startedInstanceId(
+      domain,
+      workflowDef.id,
+      subjectId,
+      event
+    );
+    const started = contexts.find((ctx) => ctx.instanceId === instanceId);
+    if (started) {
+      if (!isSameEvent(started.lastEvent, event)) {
+        skipProcessed(instanceId);
+      }
+      return;
+    }
+
     // Check if we should start a new instance based on frequency
     const canStartNew = this.canStartNewInstance(
       workflowDef,
@@ -784,6 +881,7 @@ export class WorkflowManager {
     if (canStartNew) {
       await this.tryStartNewWorkflowInstance(
         workflowDef,
+        instanceId,
         event,
         domain,
         subjectId,
@@ -869,12 +967,14 @@ export class WorkflowManager {
    * Try to start a new workflow instance for a subject
    * Only saves context if the workflow actually started (start node accepted the event)
    * @param workflowDef - The workflow definition
+   * @param instanceId - Id of the new instance (see `startedInstanceId`)
    * @param event - The triggering event
    * @param domain - The domain identifier
    * @param subjectId - The subject ID
    */
   private async tryStartNewWorkflowInstance(
     workflowDef: Workflow,
+    instanceId: string,
     event: Event,
     domain: string,
     subjectId: string,
@@ -888,6 +988,7 @@ export class WorkflowManager {
       logger,
       hooks
     );
+    workflow.instanceId = instanceId;
     workflow.start();
 
     const startNode = workflow.getStartNode();
@@ -931,6 +1032,7 @@ export class WorkflowManager {
       return;
     }
 
+    workflow.lastEvent = { id: event.id, time: event.time };
     await this.persistInstance(
       workflow,
       domain,
@@ -966,8 +1068,16 @@ export class WorkflowManager {
   ): Promise<void> {
     const servicesContext = { event, domain, subjectId, workflowId: workflowDef.id };
     const hooks = this.resolveHooks(servicesContext);
+    const lastEvent = { id: event.id, time: event.time };
     if (this.isOrphaned(workflowDef, context)) {
-      await this.endOrphanedInstance(domain, subjectId, context, event, logger, hooks);
+      await this.endOrphanedInstance(
+        domain,
+        subjectId,
+        { ...context, lastEvent },
+        event,
+        logger,
+        hooks
+      );
       return;
     }
 
@@ -999,6 +1109,7 @@ export class WorkflowManager {
       throw error;
     }
 
+    workflow.lastEvent = lastEvent;
     await this.persistInstance(
       workflow,
       domain,
@@ -1026,7 +1137,8 @@ export class WorkflowManager {
    *   in between leaves an orphan subscription (harmless: dropped on delivery
    *   and TTL-cleaned), never a parked instance nobody can resume;
    * - stale subscriptions (node advanced, instance completed, timeout fired)
-   *   are deleted AFTER the save, for the same reason.
+   *   are deleted AFTER the save, for the same reason; a failure to delete
+   *   them is only logged (their deliveries are dropped, TTL removes them).
    *
    * @param workflow - The workflow model after event processing
    * @param domain - The domain identifier
@@ -1043,11 +1155,8 @@ export class WorkflowManager {
     const context = workflow.getContext();
 
     if (!this.subscriptionStore) {
-      await this.workflowMemory.saveContext(
-        domain,
-        workflowId,
-        subjectId,
-        context
+      await infrastructure(() =>
+        this.workflowMemory.saveContext(domain, workflowId, subjectId, context)
       );
       return;
     }
@@ -1081,6 +1190,7 @@ export class WorkflowManager {
       (p) => !desired.some((d) => sameSubscription(p, d))
     );
 
+    const subscriptionStore = this.subscriptionStore;
     for (const sub of toAdd) {
       logger.info("subscription.registered", {
         domain,
@@ -1091,19 +1201,21 @@ export class WorkflowManager {
         eventType: sub.eventType,
         matchSubjectId: sub.matchSubjectId,
       });
-      await this.subscriptionStore.put({
-        domain,
-        eventType: sub.eventType,
-        matchSubjectId: sub.matchSubjectId,
-        workflowId,
-        subjectId,
-        instanceId: context.instanceId,
-        nodeId: sub.nodeId,
-        createdAt: Date.now(),
-        ttl:
-          Math.floor(Date.now() / 1000) +
-          (ttlSeconds ?? DEFAULT_SUBSCRIPTION_TTL_SECONDS),
-      });
+      await infrastructure(() =>
+        subscriptionStore.put({
+          domain,
+          eventType: sub.eventType,
+          matchSubjectId: sub.matchSubjectId,
+          workflowId,
+          subjectId,
+          instanceId: context.instanceId,
+          nodeId: sub.nodeId,
+          createdAt: Date.now(),
+          ttl:
+            Math.floor(Date.now() / 1000) +
+            (ttlSeconds ?? DEFAULT_SUBSCRIPTION_TTL_SECONDS),
+        })
+      );
     }
 
     // Remove the key entirely when empty: assigning `undefined` breaks
@@ -1113,11 +1225,8 @@ export class WorkflowManager {
     } else {
       delete context.subscriptions;
     }
-    await this.workflowMemory.saveContext(
-      domain,
-      workflowId,
-      subjectId,
-      context
+    await infrastructure(() =>
+      this.workflowMemory.saveContext(domain, workflowId, subjectId, context)
     );
 
     if (toRemove.length > 0) {
@@ -1132,17 +1241,29 @@ export class WorkflowManager {
           matchSubjectId: sub.matchSubjectId,
         });
       }
-      await this.subscriptionStore.delete(
-        toRemove.map((sub) => ({
+      // Best effort, like in endContext: the context is saved, so failing now
+      // would only lose the lifecycle hooks (a retry skips the instance).
+      try {
+        await subscriptionStore.delete(
+          toRemove.map((sub) => ({
+            domain,
+            eventType: sub.eventType,
+            matchSubjectId: sub.matchSubjectId,
+            workflowId,
+            subjectId,
+            instanceId: context.instanceId,
+            nodeId: sub.nodeId,
+          }))
+        );
+      } catch (error) {
+        logger.warn("subscription.cleanup_failed", {
           domain,
-          eventType: sub.eventType,
-          matchSubjectId: sub.matchSubjectId,
-          workflowId,
           subjectId,
+          workflowId,
           instanceId: context.instanceId,
-          nodeId: sub.nodeId,
-        }))
-      );
+          error: errorMeta(error),
+        });
+      }
     }
   }
 
@@ -1197,8 +1318,9 @@ export class WorkflowManager {
    *
    * The delivery is dropped (with a log, returning false) when the workflow
    * or instance is gone, the instance already completed, or it is no longer
-   * parked on the node recorded in `event.delivery.nodeId` — this makes
-   * redelivery of the same event idempotent.
+   * parked on the node recorded in `event.delivery.nodeId`, or it already
+   * got this subscription delivery — this makes redelivery of the same event
+   * idempotent.
    *
    * @param domain - The domain identifier
    * @param workflowId - The workflow definition id
@@ -1274,6 +1396,18 @@ export class WorkflowManager {
       return false;
     }
 
+    // A copy of an event another subject caused, as opposed to a timeout or a
+    // resume. A redelivered source event schedules its copies again, and the
+    // instance may by then wait for the same event type on another node.
+    const isSubscriptionDelivery =
+      delivery !== undefined &&
+      event.type !== TIMEOUT_EVENT_TYPE &&
+      event.type !== RESUME_EVENT_TYPE;
+    if (isSubscriptionDelivery && isSameEvent(context.lastDelivery, event)) {
+      logger.info("delivery.dropped", { ...base, reason: "already_processed" });
+      return false;
+    }
+
     const historyFrom =
       (context.history?.length ?? 0) + (context.historyDropped ?? 0);
     const workflow = this.createWorkflowModel(
@@ -1298,6 +1432,9 @@ export class WorkflowManager {
       throw error;
     }
 
+    if (isSubscriptionDelivery) {
+      workflow.lastDelivery = { id: event.id, time: event.time };
+    }
     const updatedContext = workflow.getContext();
     const resumed =
       updatedContext.isCompleted === true ||

@@ -25,6 +25,12 @@ export interface ContextSubscription {
   nodeId: string;
 }
 
+/** Identity of an event: its `id` together with its `time`. */
+export interface EventRef {
+  id: string;
+  time: number;
+}
+
 /**
  * What a node did with the event it accepted (or declined), as reported by
  * the node itself via `NodeModel.reportOutcome`. Recorded on the history item
@@ -122,7 +128,28 @@ export interface Context {
    * Absent when nothing was dropped.
    */
   historyDropped?: number;
+  /**
+   * The last event of its subject this instance was given, saved together
+   * with what the event did. Managed by the WorkflowManager: when the same
+   * event is delivered again, the instance is skipped. Events addressed to
+   * the instance (`event.delivery`) are not recorded here.
+   */
+  lastEvent?: EventRef;
+  /**
+   * Like {@link lastEvent}, for the last subscription delivery (an event of
+   * another subject) this instance was given.
+   */
+  lastDelivery?: EventRef;
 }
+
+const EventRefSchema = {
+  type: "object",
+  required: ["id", "time"],
+  properties: {
+    id: { type: "string" },
+    time: { type: "number" },
+  },
+};
 
 // Context schema definition
 export const ContextSchema = {
@@ -161,6 +188,8 @@ export const ContextSchema = {
     isCompleted: { type: "boolean" },
     startedAt: { type: "number" },
     version: { type: "number" },
+    lastEvent: EventRefSchema,
+    lastDelivery: EventRefSchema,
     triggerEvent: {
       type: "object",
       required: ["id", "time", "type"],

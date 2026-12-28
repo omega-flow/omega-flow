@@ -668,7 +668,9 @@ describe("WorkflowManager - Event subscriptions", () => {
         .spyOn(memory, "saveContext")
         .mockRejectedValueOnce(new Error("simulated crash"));
 
-      await manager.processEvent(orderCreateEvent);
+      await expect(manager.processEvent(orderCreateEvent)).rejects.toThrow(
+        "simulated crash"
+      );
 
       // Context save failed, but the subscription was written first:
       // worst case is an orphan (dropped on delivery, TTL-cleaned),

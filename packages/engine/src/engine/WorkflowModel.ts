@@ -149,6 +149,14 @@ class WorkflowModel {
   subscriptions?: Context["subscriptions"];
 
   /**
+   * The last events this instance was given (see {@link Context.lastEvent}
+   * and {@link Context.lastDelivery}), round-tripped through persistence.
+   * Managed entirely by the WorkflowManager, like `subscriptions`.
+   */
+  lastEvent?: Context["lastEvent"];
+  lastDelivery?: Context["lastDelivery"];
+
+  /**
    * Services shared with every node of this instance. The model owns the
    * `instance` descriptor on it and keeps it up to date as the run
    * progresses; nodes hold a reference to this same object, so they always
@@ -353,6 +361,8 @@ class WorkflowModel {
     // Restore the instance's trigger event and active subscriptions
     this.triggerEvent = context.triggerEvent;
     this.subscriptions = context.subscriptions;
+    this.lastEvent = context.lastEvent;
+    this.lastDelivery = context.lastDelivery;
     this.#refreshInstanceInfo();
 
     if (context.isCompleted) {
@@ -384,6 +394,8 @@ class WorkflowModel {
       subscriptions: this.subscriptions,
       ...(this.historyDropped ? { historyDropped: this.historyDropped } : {}),
       ...(this.endReason !== undefined ? { endReason: this.endReason } : {}),
+      ...(this.lastEvent ? { lastEvent: this.lastEvent } : {}),
+      ...(this.lastDelivery ? { lastDelivery: this.lastDelivery } : {}),
     };
   }
 

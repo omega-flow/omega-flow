@@ -242,6 +242,60 @@ describe("DynamoDBWorkflowMemory", () => {
         memory.saveContext("acme", "wf-1", "user-1", sampleContext)
       ).rejects.toBeInstanceOf(OptimisticLockError);
     });
+
+    // The document client does not unmarshall the item on an error.
+    const conditionFailure = (saveId?: string) =>
+      new ConditionalCheckFailedException({
+        $metadata: {},
+        message: "The conditional request failed",
+        ...(saveId ? { Item: { saveId: { S: saveId } } } : {}),
+      });
+
+    it("takes its own repeated write for a success", async () => {
+      ddbMock.on(PutCommand).callsFake((input) => {
+        throw conditionFailure(input.Item.saveId);
+      });
+
+      await expect(
+        memory.saveContext("acme", "wf-1", "user-1", sampleContext)
+      ).resolves.toBeUndefined();
+      expect(
+        ddbMock.commandCalls(PutCommand)[0].args[0].input
+          .ReturnValuesOnConditionCheckFailure
+      ).toBe("ALL_OLD");
+    });
+
+    it("another write's item is still a conflict", async () => {
+      ddbMock.on(PutCommand).rejects(conditionFailure("someone-else"));
+      await expect(
+        memory.saveContext("acme", "wf-1", "user-1", sampleContext)
+      ).rejects.toBeInstanceOf(OptimisticLockError);
+    });
+
+    it("uses a new saveId for every save", async () => {
+      ddbMock.on(PutCommand).resolves({});
+      await memory.saveContext("acme", "wf-1", "user-1", sampleContext);
+      await memory.saveContext("acme", "wf-1", "user-1", sampleContext);
+      const ids = ddbMock
+        .commandCalls(PutCommand)
+        .map((c) => c.args[0].input.Item?.saveId);
+      expect(new Set(ids).size).toBe(2);
+    });
+
+    it("marks a ValidationException as not retryable, other errors not at all", async () => {
+      const named = (name: string) => Object.assign(new Error(name), { name });
+      ddbMock.on(PutCommand).rejects(named("ValidationException"));
+      await expect(
+        memory.saveContext("acme", "wf-1", "user-1", sampleContext)
+      ).rejects.toMatchObject({ name: "ValidationException", retryable: false });
+
+      ddbMock.on(PutCommand).rejects(named("InternalServerError"));
+      const error = await memory
+        .saveContext("acme", "wf-1", "user-1", sampleContext)
+        .catch((e) => e);
+      expect(error.name).toBe("InternalServerError");
+      expect(error).not.toHaveProperty("retryable");
+    });
   });
 
   describe("deleteContext", () => {

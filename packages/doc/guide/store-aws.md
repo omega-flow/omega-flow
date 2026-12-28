@@ -229,6 +229,7 @@ Notes:
 | `activeWorkflow` | Active GSI partition key (S) | `{domain}#{workflowId}`, written only while the context is active, since 0.7.0 |
 | `currentNodeId` | — | Mirrored from Context only while the context is active (projected into the active GSI), since 0.7.0 |
 | `updatedAt` | — | Epoch ms, updated on every save |
+| `saveId` | — | Unique per save; tells a repeated write from a conflicting one |
 | `version` | — | Optimistic-lock counter; the save is a conditional write on it (also mirrored into `data.version`) |
 
 The composite partition key groups all instances of a workflow for a given subject together, making `getContexts` a single partition query. The `domain` and `subjectId` attributes are written alongside every item to power the GSI.
@@ -249,6 +250,36 @@ The store implements the full `WorkflowMemory` interface (`getContexts`, `saveCo
 | `findContexts(domain, query)` | `WorkflowMemory.findContexts`: contexts of a domain matching a [`ContextQuery`](/guide/instance-queries#contextquery), annotated with `subjectId` (one page when `limit` is given). See [Instance queries](#instance-queries). |
 | `findContextsPage(domain, query)` | The same as one page plus `nextCursor`. Used by `WorkflowManager.findInstances`. |
 | `countActiveContexts(domain, workflowId)` | `WorkflowMemory.countActiveContexts`: active contexts of a workflow per `currentNodeId`. Reads only the active GSI's small items when `activeIndexName` is set, otherwise counts the result of `findContexts`. Used by `WorkflowManager.countActiveInstancesByNode`. |
+
+### Transient failures
+
+DynamoDB answers a small share of requests with a 5xx error or throttles them.
+The SDK client retries those itself; what still fails makes `processEvent`
+reject, and the event has to come back from the queue (see
+[Error Handling](/guide/engine-execution#error-handling)). You own the client,
+so you decide how long it tries. The default is a handful of attempts within
+well under a second; for a queue consumer give it more, within the consumer's
+own timeout:
+
+```typescript
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+
+const client = new DynamoDBClient({
+  maxAttempts: 6,
+  requestHandler: {
+    connectionTimeout: 1000,
+    requestTimeout: 2000,
+    throwOnRequestTimeout: true, // otherwise a slow request is only logged
+  },
+});
+```
+
+- A write that succeeded but whose response was lost is recognised when the
+  SDK repeats it (each save stores a unique `saveId`).
+- A `ValidationException` on a save, e.g. a context over 400 KB, is marked
+  `retryable: false`: it is logged as `workflow.error` and the event is not
+  retried. `maxHistoryItems` keeps contexts small.
+- `OptimisticLockError` is retried: the redelivery reads the current context.
 
 ### Instance queries
 
