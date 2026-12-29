@@ -1,6 +1,6 @@
 {
   "name": "@omega-flow/types",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Workflow types for Omega Flow",
   "type": "commonjs",
   "sideEffects": false,

@@ -1,5 +1,12 @@
 # @omega-flow/editor
 
+## 0.11.0
+
+### Patch Changes
+
+- Updated dependencies [[`486338c`](https://github.com/omega-flow/omega-flow/commit/486338c87e74052078423a59fea9a27dd9cd1723)]:
+  - @omega-flow/types@0.11.0
+
 ## 0.10.1
 
 ### Patch Changes

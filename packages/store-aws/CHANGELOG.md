@@ -1,5 +1,25 @@
 # @omega-flow/store-aws
 
+## 0.11.0
+
+### Minor Changes
+
+- [#110](https://github.com/omega-flow/omega-flow/pull/110) [`486338c`](https://github.com/omega-flow/omega-flow/commit/486338c87e74052078423a59fea9a27dd9cd1723) Thanks [@fones](https://github.com/fones)! - A transient storage failure no longer loses events silently.
+  
+  **Behaviour change:** `WorkflowManager.processEvent` used to log every workflow's error as `workflow.error` and resolve. When a workflow fails because the memory, the subscription store or the scheduler failed, or because `beforeStartInstance` threw, it now still handles the other workflows and then rejects with a `ProcessEventError` (`failures`, `retryable: true`), so an at-least-once transport delivers the event again. Errors thrown by nodes and invalid definitions are only logged, as before. An error with a boolean `retryable` property decides for itself; throw the new `RetryableError` from a node to ask for a redelivery. The new `isRetryableError` option overrules the decision; `() => false` restores the old behaviour.
+  
+  Handing the same event (same `id` and `time`) to `processEvent` again is safe: instances that already handled it are skipped (`instance.skipped`, `already_processed`), it does not start a second instance, and lifecycle hooks do not fire twice. For this, `instanceId` is now derived from the domain, workflow, subject and event instead of being random, and contexts carry `lastEvent` / `lastDelivery`. Work done by the attempt that failed runs again, so actions with side effects should be idempotent.
+  
+  A failure to delete a stale subscription after the context was saved is now logged as `subscription.cleanup_failed` instead of failing the event.
+  
+  `DynamoDBWorkflowMemory.saveContext` recognises its own write when the SDK repeats it after a lost response, instead of throwing `OptimisticLockError`, and marks a `ValidationException` (e.g. an item over 400 KB) as `retryable: false`.
+
+### Patch Changes
+
+- Updated dependencies [[`486338c`](https://github.com/omega-flow/omega-flow/commit/486338c87e74052078423a59fea9a27dd9cd1723)]:
+  - @omega-flow/types@0.11.0
+  - @omega-flow/engine@0.11.0
+
 ## 0.10.1
 
 ### Patch Changes
