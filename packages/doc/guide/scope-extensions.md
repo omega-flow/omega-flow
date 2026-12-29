@@ -82,6 +82,10 @@ namespace and error message) and the namespace resolves to `undefined` for the
 rest of that event. Conditions on it see an `undefined` fact (most operators
 are false; negative ones such as `notEqual` / `notIn` are true); the run goes on.
 
+Throw a [`RetryableError`](/guide/engine-execution#choosing-what-is-retried)
+when the value is only unavailable for now (since 0.12.0). It is not logged and
+swallowed: the node fails with it, and the event is delivered again.
+
 ## Facts and legacy unprefixed facts
 
 A condition fact whose first segment names a scope namespace resolves against

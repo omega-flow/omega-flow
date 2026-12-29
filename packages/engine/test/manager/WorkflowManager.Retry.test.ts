@@ -411,6 +411,187 @@ describe("WorkflowManager retry after a transient failure", () => {
     });
   });
 
+  describe("a node asking for a retry", () => {
+    /** trigger -> mail -> tag -> wait for order.paid (1 h) -> thanks | unpaid -> after */
+    const mailThenTag = (id: string, frequency = { type: "every_match" }): Workflow => ({
+      ...WorkflowBuilder.create(id, id)
+        .addNode("start", "Trigger", { params: { event: "order.create" } })
+        .addNode("mail", "Action", { params: { action: "mail" } })
+        .addNode("tag", "Action", { params: { action: "tag" } })
+        .addNode("paid", "TriggerOrTimeout", { params: { event: "order.paid", duration: HOUR } })
+        .addNode("thanks", "Action", { params: { action: "thanks" } })
+        .addNode("unpaid", "Action", { params: { action: "unpaid" } })
+        .addNode("after", "Action", { params: { action: "after" } })
+        .addEdge("start", "mail")
+        .addEdge("mail", "tag")
+        .addEdge("tag", "paid")
+        .addEdge("paid", "thanks", { sourceHandle: "trigger" })
+        .addEdge("paid", "unpaid", { sourceHandle: "timeout" })
+        .addEdge("unpaid", "after")
+        .build(),
+      options: { frequency },
+    });
+    const throttle = (action: string, times: number, make = () => new RetryableError("throttled")) => {
+      let left = times;
+      onAction = (_w, a) => {
+        if (a === action && left-- > 0) throw make();
+      };
+    };
+
+    it.each([["every_match"], ["every_rematch"], ["one_time"]])(
+      "goes on from that node on every redelivery (%s)",
+      async (type) => {
+        const steps = [];
+        const manager = setup([mailThenTag("a", { type })], {
+          lifecycleHooks: {
+            beforeStartInstance: () => void steps.push("gate"),
+            onInstanceStarted: () => void steps.push("started"),
+            onStep: (p) => void steps.push(p.toNodeId),
+          },
+        });
+        throttle("tag", 3);
+        for (let i = 0; i < 3; i++) {
+          const error = await rejection(manager.processEvent(event("order.create")));
+          expect(error).toMatchObject({ retryable: true, cause: { message: "throttled" } });
+          expect(await contexts()).toEqual([
+            expect.objectContaining({
+              currentNodeId: "tag",
+              isCompleted: false,
+              pendingEvent: { id: "evt-order.create", time: 1_700_000_000_000 },
+            }),
+          ]);
+        }
+        await manager.processEvent(event("order.create"));
+        await manager.processEvent(event("order.create"));
+
+        expect(actions).toEqual(["a:mail", "a:tag", "a:tag", "a:tag", "a:tag"]);
+        expect(steps).toEqual(["gate", "started", "mail", "tag", "paid"]);
+        const [context] = await contexts();
+        expect(context.currentNodeId).toBe("paid");
+        expect(context).not.toHaveProperty("pendingEvent");
+        expect(context.history.map((h) => h.type)).toEqual(["started", "step", "step", "step"]);
+      }
+    );
+
+    it("goes on after a timeout, whose own node the instance has left", async () => {
+      const manager = setup([mailThenTag("a")]);
+      await manager.processEvent(event("order.create"));
+      actions = [];
+      throttle("after", 2);
+      const [timeout] = scheduled;
+      for (let i = 0; i < 2; i++) {
+        const error = await rejection(manager.processEvent(timeout));
+        expect(error.message).toBe("throttled");
+      }
+      expect((await manager.processEvent(timeout)).delivered).toBe(true);
+      expect((await manager.processEvent(timeout)).delivered).toBe(false);
+      expect(actions).toEqual(["a:unpaid", "a:after", "a:after", "a:after"]);
+      expect((await contexts())[0].isCompleted).toBe(true);
+      expect(hooks).toEqual(["a:started", "a:ended"]);
+    });
+
+    it("handles the workflow's other instances, and starts the new one", async () => {
+      const manager = setup([mailThenTag("a")]);
+      await manager.processEvent(event("order.create", { id: "o1" }));
+      await manager.processEvent(event("order.create", { id: "o2" }));
+      actions = [];
+      throttle("thanks", 1);
+      await rejection(manager.processEvent(event("order.paid")));
+      expect((await contexts()).map((c) => c.isCompleted).sort()).toEqual([false, true]);
+      await manager.processEvent(event("order.paid"));
+      expect((await contexts()).every((c) => c.isCompleted)).toBe(true);
+      expect(actions).toEqual(["a:thanks", "a:thanks", "a:thanks"]);
+    });
+
+    it("keeps the state the node set before throwing", async () => {
+      const seen = [];
+      class Marking extends nodeTypes.Action {
+        static create(node) {
+          return new this(node);
+        }
+        async acceptEvent(e) {
+          seen.push(this.getState().attempted);
+          if (!this.getState().attempted) {
+            this.updateState({ attempted: true });
+            throw new RetryableError("response lost");
+          }
+          return super.acceptEvent(e);
+        }
+      }
+      const manager = setup([oneShot("a", { type: "every_match" })], {
+        nodeModels: { ...nodeTypes, Action: Marking },
+      });
+      await rejection(manager.processEvent(event("order.create")));
+      await manager.processEvent(event("order.create"));
+      expect(seen).toEqual([undefined, true]);
+    });
+
+    it("saves nothing when the host does not want the retry", async () => {
+      const manager = setup([mailThenTag("a")], { isRetryableError: () => false });
+      throttle("tag", 1);
+      await manager.processEvent(event("order.create"));
+      expect(await contexts()).toEqual([]);
+    });
+
+    it("repeats the attempt when the progress could not be saved", async () => {
+      const manager = setup([mailThenTag("a")]);
+      throttle("tag", 1);
+      failOnce("save", "a");
+      const error = await rejection(manager.processEvent(event("order.create")));
+      expect(error.cause.message).toBe("throttled");
+      expect(logs.some((l) => l.event === "instance.progress_not_saved")).toBe(true);
+      await manager.processEvent(event("order.create"));
+      expect(actions).toEqual(["a:mail", "a:tag", "a:mail", "a:tag"]);
+    });
+
+    it("does not save a wait whose timeout was not scheduled", async () => {
+      const manager = setup([mailThenTag("a")]);
+      scheduleError = "scheduler down" as any; // wrapped in a RetryableError
+      await rejection(manager.processEvent(event("order.create")));
+      expect(await contexts()).toEqual([]);
+    });
+
+    it("reaches the node when a scope loader throws it", async () => {
+      let down = true;
+      const loads = [];
+      const flow = {
+        ...WorkflowBuilder.create("c", "c")
+          .addNode("start", "Trigger", { params: { event: "order.create" } })
+          .addNode("mail", "Action", { params: { action: "mail" } })
+          .addNode("check", "Condition", {
+            conditions: {
+              groups: [
+                { operator: "all", conditions: [{ fact: "order.sum", operator: "greaterThan", value: 5 }] },
+              ],
+            },
+          })
+          .addNode("yes", "Action", { params: { action: "yes" } })
+          .addNode("no", "Action", { params: { action: "no" } })
+          .addEdge("start", "mail")
+          .addEdge("mail", "check")
+          .addEdge("check", "yes", { sourceHandle: "true" })
+          .addEdge("check", "no", { sourceHandle: "false" })
+          .build(),
+        options: { frequency: { type: "every_match" } },
+      };
+      const manager = setup([flow], {
+        scopeExtensions: {
+          order: async () => {
+            loads.push(down);
+            if (down) throw new RetryableError("api throttled");
+            return { sum: 10 };
+          },
+        },
+      });
+      await rejection(manager.processEvent(event("order.create")));
+      down = false;
+      await manager.processEvent(event("order.create"));
+      expect(actions).toEqual(["c:mail", "c:yes"]);
+      expect(loads).toEqual([true, false]);
+      expect(logs.some((l) => l.event === "scope.extension.failed")).toBe(false);
+    });
+  });
+
   describe("subscriptions", () => {
     /** start -> wait for product.update of product:1 -> order.paid -> wait again */
     const twice: Workflow = {

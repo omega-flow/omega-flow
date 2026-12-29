@@ -727,11 +727,13 @@ Hand the event to `processEvent` again with the same `id` and `time`:
 - an instance that already handled it is skipped (`instance.skipped`,
   `already_processed`), and its lifecycle hooks do not fire again;
 - it does not start a second instance, whatever the frequency rule;
-- a workflow that failed handles it from where its last saved context stands.
+- a workflow that failed handles it from where its last saved context stands;
+- an instance whose node threw a `RetryableError` goes on from that node
+  (since 0.12.0), see [Choosing what is retried](#choosing-what-is-retried).
 
-This relies on two things in the context: `instanceId` is derived from the
-domain, workflow, subject and event, and `lastEvent` names the last event the
-instance was given.
+This relies on three things in the context: `instanceId` is derived from the
+domain, workflow, subject and event, `lastEvent` names the last event the
+instance was given, and `pendingEvent` the one it is part way through.
 
 What it does **not** cover:
 
@@ -747,13 +749,32 @@ What it does **not** cover:
 ### Choosing what is retried
 
 Throw `RetryableError` from a node to ask for a redelivery, e.g. when a
-service it calls is throttled. Throw it before any side effect:
+service it calls is throttled:
 
 ```typescript
 import { RetryableError } from "@omega-flow/engine";
 
 throw new RetryableError("Mail service throttled", { cause: error });
 ```
+
+Since 0.12.0 the manager then saves the instance parked on that node, with
+`context.pendingEvent` set, and logs `instance.pending_retry`. When the event
+comes back, the instance goes on from there: the nodes before it do not run
+again, and this holds for timeouts and subscription deliveries too. Up to
+0.11 nothing of the attempt was saved and every node ran again.
+
+- The node itself runs again from `acceptEvent`. The state it set before
+  throwing is saved, so it can note there that a side effect was attempted
+  and check for it on the next run.
+- A lazy [scope extension](/guide/scope-extensions) can throw it as well; the
+  error reaches the node that asked for the namespace.
+- Hold back later events of the subject until the retried one succeeds, e.g.
+  with a FIFO queue grouped by subject. A parked node is given any event that
+  reaches the instance.
+- Give up in the node when the event is too old, by not throwing any more.
+  An event the transport drops leaves the instance parked on the node.
+- If saving the progress fails (`instance.progress_not_saved`), the redelivery
+  repeats the whole attempt.
 
 `isRetryableError` overrules the engine's decision. To only log errors, as
 before 0.11.0 (a failed workflow then misses the event for good):

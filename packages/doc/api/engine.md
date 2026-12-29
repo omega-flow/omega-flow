@@ -78,7 +78,8 @@ implementation details, listed here only to explain the observable behavior:
   instance; it never starts new instances and never touches any other
   instance. The delivery is dropped with a log (`delivered: false`) when the
   workflow or instance is gone, the instance already completed, or it is no
-  longer parked on the node recorded in `event.delivery.nodeId`, or it already
+  longer parked on the node recorded in `event.delivery.nodeId` (unless a node
+  further on asked for this event again with a `RetryableError`), or it already
   got this subscription delivery — this makes redelivery idempotent.
 :::
 

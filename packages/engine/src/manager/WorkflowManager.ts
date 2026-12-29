@@ -32,7 +32,7 @@ import {
 import { ProcessEventError, type ProcessEventFailure } from "./ProcessEventError";
 import { startedInstanceId } from "./instanceId";
 import WorkflowModel from "../engine/WorkflowModel";
-import { infrastructure, isRetryable } from "../engine/retryable";
+import { infrastructure, isRetryable, isRetryRequest } from "../engine/retryable";
 import type NodeModel from "../engine/NodeModel";
 import { type Logger, defaultLogger } from "../engine/Logger";
 import type { ScopeExtensions } from "../engine/scopeExtensions";
@@ -657,7 +657,8 @@ export class WorkflowManager {
    * {@link WorkflowManagerConfig.isRetryableError}), the others are still
    * handled and then the call rejects with a {@link ProcessEventError}. Hand
    * the same event (same `id` and `time`) to `processEvent` again: instances
-   * that already handled it are skipped, and it does not start a second one.
+   * that already handled it are skipped, it does not start a second one, and
+   * an instance whose node threw a `RetryableError` goes on from that node.
    *
    * @param event - The event to process
    * @returns What happened: `delivered` for delivery copies, `deliveries`
@@ -715,14 +716,7 @@ export class WorkflowManager {
           logger
         );
       } catch (error) {
-        const byDefault = isRetryable(error);
-        const retryable = this.isRetryableError
-          ? this.isRetryableError(error, {
-              event,
-              workflowId: workflowDef.id,
-              retryable: byDefault,
-            })
-          : byDefault;
+        const retryable = this.willRetry(error, event, workflowDef.id);
         logger.error("workflow.error", {
           domain,
           subjectId,
@@ -749,6 +743,64 @@ export class WorkflowManager {
       throw new ProcessEventError(event, failures);
     }
     return { deliveries };
+  }
+
+  /** The engine's verdict on an error, or the host's (`isRetryableError`). */
+  private willRetry(error: unknown, event: Event, workflowId: string): boolean {
+    const retryable = isRetryable(error);
+    return this.isRetryableError
+      ? this.isRetryableError(error, { event, workflowId, retryable })
+      : retryable;
+  }
+
+  /**
+   * Save an instance whose node asked for a redelivery (`RetryableError`),
+   * parked on that node with `pendingEvent` set, so the redelivery does not
+   * repeat the nodes before it. Does nothing for other errors, nor before the
+   * instance has started. A failure to save is only logged: the event comes
+   * back anyway and then repeats the whole attempt.
+   */
+  private async saveProgress(
+    workflow: WorkflowModel,
+    workflowDef: Workflow,
+    error: unknown,
+    historyFrom: number,
+    base: Omit<InstanceHookBase, "instanceId">,
+    hooks: LifecycleHooks,
+    logger: Logger
+  ): Promise<void> {
+    const { domain, subjectId, workflowId, event } = base;
+    if (!isRetryRequest(error) || !workflow.triggerEvent) {
+      return;
+    }
+    const meta = {
+      domain,
+      subjectId,
+      workflowId,
+      instanceId: workflow.instanceId,
+      nodeId: workflow.currentNode?.getId(),
+      eventId: event.id,
+      eventType: event.type,
+    };
+    workflow.pendingEvent = { id: event.id, time: event.time };
+    try {
+      await this.persistInstance(workflow, domain, workflowId, subjectId, logger);
+    } catch (saveError) {
+      logger.warn("instance.progress_not_saved", {
+        ...meta,
+        error: errorMeta(saveError),
+      });
+      return;
+    }
+    logger.info("instance.pending_retry", meta);
+    await this.emitLifecycle(
+      hooks,
+      workflowDef,
+      workflow.getContext(),
+      historyFrom,
+      base,
+      logger
+    );
   }
 
   /**
@@ -821,33 +873,67 @@ export class WorkflowManager {
     const activeContexts = contexts.filter(wasActive);
     const completedContexts = contexts.filter((ctx) => !wasActive(ctx));
 
-    const skipProcessed = (instanceId: string) =>
-      logger.info("instance.skipped", {
-        domain,
-        subjectId,
-        workflowId: workflowDef.id,
-        instanceId,
-        eventId: event.id,
-        eventType: event.type,
-        reason: "already_processed",
-      });
-
-    // Process all active instances with this event
+    // Process all active instances with this event. One that asks for a retry
+    // does not keep the event from the others, nor from starting a new one.
+    let retryRequest: { error: unknown } | undefined;
     for (const context of activeContexts) {
       if (isSameEvent(context.lastEvent, event)) {
-        skipProcessed(context.instanceId);
+        this.logAlreadyProcessed(
+          workflowDef.id,
+          context.instanceId,
+          event,
+          domain,
+          subjectId,
+          logger
+        );
         continue;
       }
-      await this.resumeWorkflowInstance(
-        workflowDef,
-        context,
-        event,
-        domain,
-        subjectId,
-        logger
-      );
+      try {
+        await this.resumeWorkflowInstance(
+          workflowDef,
+          context,
+          event,
+          domain,
+          subjectId,
+          logger
+        );
+      } catch (error) {
+        if (!isRetryRequest(error)) {
+          throw error;
+        }
+        retryRequest ??= { error };
+      }
     }
 
+    await this.startInstanceForEvent(
+      workflowDef,
+      event,
+      domain,
+      subjectId,
+      contexts,
+      activeContexts,
+      completedContexts,
+      logger
+    );
+    if (retryRequest) {
+      throw retryRequest.error;
+    }
+  }
+
+  /**
+   * Start a new instance on an event, if it is not one an earlier delivery of
+   * the event started and the frequency rules allow it.
+   */
+  private async startInstanceForEvent(
+    workflowDef: Workflow,
+    event: Event,
+    domain: string,
+    subjectId: string,
+    contexts: Context[],
+    activeContexts: Context[],
+    completedContexts: Context[],
+    logger: Logger
+  ): Promise<void> {
     // A timeout is engine-authored and belongs to the instance that
     // scheduled it; it never starts a workflow. (Addressed timeouts never get
     // here — they take the delivery path; this covers unaddressed ones
@@ -865,8 +951,12 @@ export class WorkflowManager {
     );
     const started = contexts.find((ctx) => ctx.instanceId === instanceId);
     if (started) {
-      if (!isSameEvent(started.lastEvent, event)) {
-        skipProcessed(instanceId);
+      // Unless it was skipped or resumed with this event just now.
+      if (
+        !isSameEvent(started.lastEvent, event) &&
+        !isSameEvent(started.pendingEvent, event)
+      ) {
+        this.logAlreadyProcessed(workflowDef.id, instanceId, event, domain, subjectId, logger);
       }
       return;
     }
@@ -897,6 +987,25 @@ export class WorkflowManager {
         reason: "frequency",
       });
     }
+  }
+
+  private logAlreadyProcessed(
+    workflowId: string,
+    instanceId: string,
+    event: Event,
+    domain: string,
+    subjectId: string,
+    logger: Logger
+  ): void {
+    logger.info("instance.skipped", {
+      domain,
+      subjectId,
+      workflowId,
+      instanceId,
+      eventId: event.id,
+      eventType: event.type,
+      reason: "already_processed",
+    });
   }
 
   /**
@@ -1006,6 +1115,17 @@ export class WorkflowManager {
         phase: "start",
         error: errorMeta(error),
       });
+      if (this.willRetry(error, event, workflowDef.id)) {
+        await this.saveProgress(
+          workflow,
+          workflowDef,
+          error,
+          0,
+          { domain, subjectId, workflowId: workflowDef.id, event },
+          hooks,
+          logger
+        );
+      }
       throw error;
     }
 
@@ -1106,10 +1226,22 @@ export class WorkflowManager {
         phase: "resume",
         error: errorMeta(error),
       });
+      if (this.willRetry(error, event, workflowDef.id)) {
+        await this.saveProgress(
+          workflow,
+          workflowDef,
+          error,
+          historyFrom,
+          { domain, subjectId, workflowId: workflowDef.id, event },
+          hooks,
+          logger
+        );
+      }
       throw error;
     }
 
     workflow.lastEvent = lastEvent;
+    this.settlePending(workflow, context, event);
     await this.persistInstance(
       workflow,
       domain,
@@ -1386,7 +1518,13 @@ export class WorkflowManager {
     }
 
     const delivery = event.delivery;
-    if (delivery?.nodeId && context.currentNodeId !== delivery.nodeId) {
+    // Redelivered after a node further on asked for a retry: go on from there.
+    const pending = isSameEvent(context.pendingEvent, event);
+    if (
+      !pending &&
+      delivery?.nodeId &&
+      context.currentNodeId !== delivery.nodeId
+    ) {
       logger.warn("delivery.dropped", {
         ...base,
         reason: "node_advanced",
@@ -1429,12 +1567,22 @@ export class WorkflowManager {
         phase: "deliver",
         error: errorMeta(error),
       });
+      await this.saveProgress(
+        workflow,
+        workflowDef,
+        error,
+        historyFrom,
+        { domain, subjectId, workflowId, event },
+        hooks,
+        logger
+      );
       throw error;
     }
 
     if (isSubscriptionDelivery) {
       workflow.lastDelivery = { id: event.id, time: event.time };
     }
+    this.settlePending(workflow, context, event);
     const updatedContext = workflow.getContext();
     const resumed =
       updatedContext.isCompleted === true ||
@@ -1458,6 +1606,24 @@ export class WorkflowManager {
       logger
     );
     return resumed;
+  }
+
+  /**
+   * Drop the `pendingEvent` mark once its event was handled, or once another
+   * event moved the instance off the node that was waiting for it.
+   */
+  private settlePending(
+    workflow: WorkflowModel,
+    before: Context,
+    event: Event
+  ): void {
+    if (
+      isSameEvent(workflow.pendingEvent, event) ||
+      workflow.getStatus() === WorkflowStatus.Completed ||
+      workflow.currentNode?.getId() !== before.currentNodeId
+    ) {
+      workflow.pendingEvent = undefined;
+    }
   }
 
   /**
