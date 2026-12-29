@@ -1,6 +1,6 @@
 {
   "name": "@omega-flow/editor",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Workflow editor components for Omega Flow",
   "type": "module",
   "sideEffects": false,
