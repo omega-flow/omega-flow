@@ -140,6 +140,13 @@ export interface Context {
    * another subject) this instance was given.
    */
   lastDelivery?: EventRef;
+  /**
+   * The event this instance is part way through: a node asked for it to be
+   * delivered again (`RetryableError`), and the progress made before that
+   * node is saved. When the event comes back, the instance goes on from
+   * `currentNodeId`. Managed by the WorkflowManager; absent otherwise.
+   */
+  pendingEvent?: EventRef;
 }
 
 const EventRefSchema = {
@@ -190,6 +197,7 @@ export const ContextSchema = {
     version: { type: "number" },
     lastEvent: EventRefSchema,
     lastDelivery: EventRefSchema,
+    pendingEvent: EventRefSchema,
     triggerEvent: {
       type: "object",
       required: ["id", "time", "type"],

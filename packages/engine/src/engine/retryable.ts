@@ -13,12 +13,15 @@
  * again: `WorkflowManager.processEvent` rejects once the other workflows are
  * handled, and the transport redelivers.
  *
- * The node runs again on the redelivery, together with everything that ran
- * for this event before it on the same instance, because nothing of the
- * failed attempt is saved. Throw it before side effects, or make them
- * idempotent (`services.instance.instanceId` is the same on every attempt).
+ * The manager saves the instance parked on that node, so on the redelivery
+ * only this node runs again; the nodes before it do not. The state the node
+ * set before throwing is saved too: use it to recognise a side effect the
+ * failed attempt may have finished. Until then other events of the subject
+ * would reach the parked node, so the transport should hold them back (a FIFO
+ * queue grouped by subject does).
  *
- * Any error with `retryable: true` is treated the same way.
+ * Any error with `retryable: true` a node throws is treated the same way. A
+ * lazy scope namespace whose loader throws one passes it on to the node.
  */
 export class RetryableError extends Error {
   readonly retryable = true;
@@ -50,8 +53,25 @@ export async function infrastructure<T>(call: () => T | Promise<T>): Promise<T> 
       infrastructureErrors.add(error);
       throw error;
     }
-    throw new RetryableError(String(error), { cause: error });
+    const wrapped = new RetryableError(String(error), { cause: error });
+    infrastructureErrors.add(wrapped);
+    throw wrapped;
   }
+}
+
+/**
+ * Whether a node (or a scope loader) asked for a redelivery itself, as
+ * opposed to a failed infrastructure call. Only then the node's state is
+ * known to be fit for saving: a `Wait` whose timeout could not be scheduled
+ * already looks as if it were waiting.
+ */
+export function isRetryRequest(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { retryable?: unknown }).retryable === true &&
+    !infrastructureErrors.has(error)
+  );
 }
 
 /**

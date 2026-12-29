@@ -25,7 +25,9 @@ export interface ScopeLoaderContext {
  * Loader of one lazy namespace. Called at most once per event per workflow
  * instance, and only when a node references the namespace. May be async.
  * A thrown error is logged (`scope.extension.failed`) and the namespace
- * resolves to `undefined` for the rest of that event.
+ * resolves to `undefined` for the rest of that event. A `RetryableError` is
+ * passed on to the node instead, so that the event is delivered again rather
+ * than evaluated without the value.
  */
 export type ScopeNamespaceLoader = (
   context: ScopeLoaderContext

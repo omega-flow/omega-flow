@@ -23,6 +23,7 @@ import {
   buildResolutionScope,
   buildStateScope,
 } from "./resolutionScope";
+import { isRetryRequest } from "./retryable";
 import type { ScopeExtensions } from "./scopeExtensions";
 
 /**
@@ -155,6 +156,8 @@ class WorkflowModel {
    */
   lastEvent?: Context["lastEvent"];
   lastDelivery?: Context["lastDelivery"];
+  /** See {@link Context.pendingEvent}; managed by the WorkflowManager. */
+  pendingEvent?: Context["pendingEvent"];
 
   /**
    * Services shared with every node of this instance. The model owns the
@@ -363,6 +366,7 @@ class WorkflowModel {
     this.subscriptions = context.subscriptions;
     this.lastEvent = context.lastEvent;
     this.lastDelivery = context.lastDelivery;
+    this.pendingEvent = context.pendingEvent;
     this.#refreshInstanceInfo();
 
     if (context.isCompleted) {
@@ -396,6 +400,7 @@ class WorkflowModel {
       ...(this.endReason !== undefined ? { endReason: this.endReason } : {}),
       ...(this.lastEvent ? { lastEvent: this.lastEvent } : {}),
       ...(this.lastDelivery ? { lastDelivery: this.lastDelivery } : {}),
+      ...(this.pendingEvent ? { pendingEvent: this.pendingEvent } : {}),
     };
   }
 
@@ -839,7 +844,8 @@ class WorkflowModel {
   /**
    * Load the requested lazy namespaces for the current event. Each loader
    * runs at most once per event; a failing loader is logged and its
-   * namespace stays `undefined` for that event.
+   * namespace stays `undefined` for that event, unless it asks for a retry
+   * (`RetryableError`), which reaches the node.
    */
   async #loadNamespaces(namespaces: string[], event: Event): Promise<void> {
     if (this.#scopeEvent !== event) {
@@ -876,6 +882,10 @@ class WorkflowModel {
         services: this.services,
       });
     } catch (error) {
+      if (isRetryRequest(error)) {
+        this.#loadingNamespaces.delete(name);
+        throw error;
+      }
       value = undefined;
       const logger: Logger = this.services.logger ?? defaultLogger;
       const { domain, subjectId, workflowId, instanceId } =
