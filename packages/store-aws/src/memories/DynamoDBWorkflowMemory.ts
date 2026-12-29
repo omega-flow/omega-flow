@@ -106,6 +106,28 @@ interface ContextItem {
    * save and used as the conditional-write guard. Starts at 1 for a new item.
    */
   version: number;
+  /**
+   * Unique per `saveContext` call. When the conditional write fails and the
+   * stored item carries this very id, the write had already succeeded and the
+   * SDK repeated it after losing the response.
+   */
+  saveId: string;
+}
+
+/** Whether the item that failed a conditional write is the one `saveId` wrote. */
+function isOwnWrite(
+  err: ConditionalCheckFailedException,
+  saveId: string
+): boolean {
+  // The error is not unmarshalled by the document client: `saveId` is an
+  // attribute value (`{ S }`).
+  const stored: unknown = err.Item?.saveId;
+  return (
+    stored === saveId ||
+    (typeof stored === "object" &&
+      stored !== null &&
+      (stored as { S?: string }).S === saveId)
+  );
 }
 
 /**
@@ -209,6 +231,11 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
    * {@link OptimisticLockError} is thrown — the caller should re-read and retry.
    * `version` is incremented on every successful save (a brand-new item, with
    * no stored version, is accepted via `attribute_not_exists`).
+   *
+   * A write that succeeded but whose response was lost is recognised when the
+   * SDK repeats it, and counts as saved. A `ValidationException` (e.g. an item
+   * over 400 KB) is rethrown with `retryable: false`: the same context would
+   * be refused again, so the engine does not ask for a redelivery.
    */
   async saveContext(
     domain: string,
@@ -219,6 +246,7 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
     // Version we read; `undefined`/0 means the instance was never persisted.
     const expectedVersion = context.version ?? 0;
     const nextVersion = expectedVersion + 1;
+    const saveId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
     const item: ContextItem & Record<string, unknown> = {
       contextKey: this.buildContextKey(domain, workflowId, subjectId),
@@ -233,6 +261,7 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
       startedAt: context.startedAt,
       updatedAt: Date.now(),
       version: nextVersion,
+      saveId,
     };
     if (!context.isCompleted) {
       // Sparse active-instances GSI: a completed context is saved without
@@ -255,16 +284,23 @@ export class DynamoDBWorkflowMemory implements WorkflowMemory {
             "attribute_not_exists(#version) OR #version = :expected",
           ExpressionAttributeNames: { "#version": "version" },
           ExpressionAttributeValues: { ":expected": expectedVersion },
+          ReturnValuesOnConditionCheckFailure: "ALL_OLD",
         })
       );
     } catch (err) {
       if (err instanceof ConditionalCheckFailedException) {
+        if (isOwnWrite(err, saveId)) {
+          return;
+        }
         throw new OptimisticLockError(
           domain,
           workflowId,
           subjectId,
           context.instanceId
         );
+      }
+      if (err instanceof Error && err.name === "ValidationException") {
+        throw Object.assign(err, { retryable: false });
       }
       throw err;
     }

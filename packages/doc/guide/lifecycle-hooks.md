@@ -84,9 +84,15 @@ node runs, so no action is executed and no timeout is scheduled. Because no
 context is saved, the next matching event is evaluated again as a new start.
 
 If `beforeStartInstance` **throws**, the error is handled like a node error
-(`instance.error`, then `workflow.error`) and nothing is persisted. Throw when
+(`instance.error`, then `workflow.error`), nothing is persisted, and
+`processEvent` rejects once the other workflows are handled. Throw when
 the decision cannot be made (e.g. the usage store is down) and you want the
 transport to retry the event.
+
+The hook may run more than once for one start: when saving the context fails,
+the [redelivered event](/guide/engine-execution#redelivering-an-event) asks
+again, with the same `instanceId`. A hook that counts starts should count each
+`instanceId` once.
 
 ::: tip Counting starts atomically
 Count inside `beforeStartInstance`, with a conditional write that both counts

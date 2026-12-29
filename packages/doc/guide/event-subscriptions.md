@@ -211,7 +211,7 @@ serialization with infrastructure that is already there.
 | Instance completes/advances while a delivery is in flight | The delivery loads the context, sees it is completed or no longer parked on the delivery's `nodeId`, and is dropped with a log. Idempotent. |
 | Crash between subscription registration and context save | The engine registers subscriptions **before** saving the context. Worst case is an orphan subscription — harmless (dropped on delivery) and TTL-cleaned — never a parked instance nobody can resume. |
 | Crash after processing, before all deliveries are scheduled | An at-least-once transport redelivers the source message; the rerun re-matches and re-schedules. Duplicates are absorbed by transport dedup and delivery idempotency. |
-| Duplicate delivery (at-least-once transports) | Delivery copies are unique per subscriber (`event.delivery` differs), so content-based dedup covers them; beyond the dedup window, redelivery is dropped because the node has advanced. |
+| Duplicate delivery (at-least-once transports) | Delivery copies are unique per subscriber (`event.delivery` differs), so content-based dedup covers them; beyond the dedup window, redelivery is dropped because the node has advanced, or because the instance already got this delivery (`already_processed`). |
 | Wildcard subscription during a bulk import | Real cost, but bounded: one delivery per (event × wildcard subscriber). Consider capping active wildcard subscriptions per domain if it becomes a problem. |
 | Match subject id resolves to the instance's own subject | Pointless but harmless — same-space events already reach the instance through normal routing, so omit `match` in that case. |
 

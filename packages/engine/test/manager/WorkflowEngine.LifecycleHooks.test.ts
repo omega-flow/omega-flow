@@ -205,13 +205,15 @@ describe("WorkflowManager lifecycle hooks", () => {
       expect(calls.some((c) => c.hook === "beforeStartInstance")).toBe(false);
     });
 
-    it("a throwing gate persists nothing and is logged as an error", async () => {
+    it("a throwing gate persists nothing and makes the event retryable", async () => {
       const manager = setup({
         beforeStartInstance: () => {
           throw new Error("usage store down");
         },
       });
-      await manager.processEvent(order("client:1", 500));
+      await expect(
+        manager.processEvent(order("client:1", 500))
+      ).rejects.toMatchObject({ name: "ProcessEventError", retryable: true });
       expect(await allContexts()).toEqual([]);
       expect(logs.find((l) => l.event === "workflow.error").meta.error.message).toBe(
         "usage store down"

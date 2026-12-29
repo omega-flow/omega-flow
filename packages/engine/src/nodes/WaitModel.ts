@@ -1,6 +1,7 @@
 import { type Node, type Event, TIMEOUT_EVENT_TYPE } from "@omega-flow/types";
 
 import NodeModel from "./../engine/NodeModel";
+import { infrastructure } from "../engine/retryable";
 
 /**
  * Node that pauses workflow execution for a specified duration.
@@ -134,7 +135,9 @@ export default class WaitModel extends NodeModel {
         sourceSubjectId: subjectId,
       };
     }
-    await scheduler.schedule(timeoutEvent, delayMs);
+    // A wait whose timeout was not scheduled must not be saved: the failure is
+    // retryable, so the event comes back and schedules it again.
+    await infrastructure(() => scheduler.schedule(timeoutEvent, delayMs));
   }
 
   /**

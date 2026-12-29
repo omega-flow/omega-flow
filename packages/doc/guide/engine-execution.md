@@ -139,6 +139,7 @@ interface WorkflowManagerConfig {
   // Cap on the transitions one event may drive one instance through
   // (default 100, 0 = off) -> see Cycles below.
   maxStepsPerEvent?: number;
+  isRetryableError?: (error: unknown, info: RetryableErrorInfo) => boolean;
 }
 ```
 
@@ -633,17 +634,17 @@ filter and aggregate on it:
 | `instance.started` | info | The start node fired and an instance was created |
 | `instance.step` | info | The instance moved from one node to the next |
 | `instance.completed` | info | The instance reached the end of the graph |
-| `instance.skipped` | debug | The workflow is disabled, or frequency blocked a new instance |
+| `instance.skipped` | debug / info | The workflow is disabled, or frequency blocked a new instance (debug); `beforeStartInstance` refused the start, or the instance already handled this very event (`already_processed`) (info) |
 | `instance.orphaned` | warn | An instance was offered an event while parked on a deleted node; it is ended |
 | `instance.ended` | info | An instance was ended where it stood (`meta.reason`: `orphaned` or the host's reason) |
 | `instance.step_limit` | error | One event drove an instance through `maxStepsPerEvent` transitions (a cycle that never parks); it is ended with `endReason: "step_limit"` |
 | `instance.rearm_failed` | warn | `rearmOverdueWaits` could not re-schedule one instance's timers |
 | `instance.end_failed` | warn | `endInstancesOnNode` / `endInstance` could not save an ended context |
 | `instance.error` | error | A node threw while starting, resuming or on delivery |
-| `workflow.error` | error | One workflow failed; the manager continued with the others |
+| `workflow.error` | error | One workflow failed; the manager continued with the others. `meta.retryable` says whether `processEvent` rejects for it afterwards |
 | `subscription.registered` | info | An instance parked on a node that declared a subscription |
 | `subscription.removed` | info | The instance advanced and the subscription was dropped |
-| `subscription.cleanup_failed` | warn | Removing an ended instance's subscriptions failed (they expire by TTL) |
+| `subscription.cleanup_failed` | warn | Removing the subscriptions of an instance that ended or moved on failed (they expire by TTL) |
 | `subscription.matched` | info | An event matched a subscription and a delivery was scheduled |
 | `subscription.unresolved` | warn | A `match.subjectId` template could not be resolved |
 | `delivery.delivered` | info | A delivery copy reached its target instance |
@@ -688,15 +689,85 @@ before loggers were configurable, so adding one is purely additive.
 
 ## Error Handling
 
-The engine handles errors gracefully:
+One workflow's error does not stop the others: it is logged as
+`workflow.error` and processing goes on. What happens next depends on whether
+delivering the event again can help:
+
+| The error comes from | `processEvent` |
+| --- | --- |
+| Reading or saving a context, registering a subscription, scheduling a timeout, a throwing `beforeStartInstance` | Rejects with `ProcessEventError`, after the other workflows were handled |
+| A node, a condition, an invalid workflow definition | Resolves; it would fail the same way again |
+| Any error with a boolean `retryable` property | As the property says |
+
+Reading the workflow definitions and scheduling subscription deliveries are
+not tied to one workflow; their errors reject with the original error. So do
+the errors of events addressed to one instance (timeouts, subscription
+deliveries, resumes).
 
 ```typescript
-// Individual workflow errors don't stop other workflows
-await manager.processEvent(event);
-// The failure is logged as `workflow.error` and processing continues
-// for the other workflows of that subject.
+import { ProcessEventError } from "@omega-flow/engine";
 
-// For direct WorkflowModel use, wrap in try-catch
+try {
+  await manager.processEvent(event);
+} catch (error) {
+  if (error instanceof ProcessEventError) {
+    // error.failures: [{ workflowId, error }]
+  }
+  throw error; // let the transport deliver the event again
+}
+```
+
+With a queue, let the error fail the message. Give the queue a dead-letter
+queue, so that an event that never succeeds does not block it forever.
+
+### Redelivering an event
+
+Hand the event to `processEvent` again with the same `id` and `time`:
+
+- an instance that already handled it is skipped (`instance.skipped`,
+  `already_processed`), and its lifecycle hooks do not fire again;
+- it does not start a second instance, whatever the frequency rule;
+- a workflow that failed handles it from where its last saved context stands.
+
+This relies on two things in the context: `instanceId` is derived from the
+domain, workflow, subject and event, and `lastEvent` names the last event the
+instance was given.
+
+What it does **not** cover:
+
+- **Actions of the failed attempt run again.** When an action ran and saving
+  the context then failed, nothing records that it ran. Make side effects
+  idempotent: `services.instance.instanceId` together with the node id is the
+  same on every attempt. In a graph with cycles, add a visit counter.
+- **Only the last event is remembered.** Process the events of a subject in
+  order, and do not re-drive an old event past newer ones.
+- **Notification hooks may be missed** when the process dies between saving
+  the context and calling them.
+
+### Choosing what is retried
+
+Throw `RetryableError` from a node to ask for a redelivery, e.g. when a
+service it calls is throttled. Throw it before any side effect:
+
+```typescript
+import { RetryableError } from "@omega-flow/engine";
+
+throw new RetryableError("Mail service throttled", { cause: error });
+```
+
+`isRetryableError` overrules the engine's decision. To only log errors, as
+before 0.11.0 (a failed workflow then misses the event for good):
+
+```typescript
+const manager = new WorkflowManager({
+  // ...
+  isRetryableError: () => false,
+});
+```
+
+### Direct use of WorkflowModel
+
+```typescript
 try {
   await workflow.acceptEvent(event);
 } catch (error) {

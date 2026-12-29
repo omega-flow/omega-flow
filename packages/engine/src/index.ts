@@ -18,6 +18,8 @@ export type {
 export type { SubscriptionRequest } from "./engine/NodeModel";
 export { type Logger, defaultLogger } from "./engine/Logger";
 
+export { RetryableError } from "./engine/retryable";
+
 // Dynamic value resolution
 export {
   type ResolutionScope,
@@ -79,6 +81,9 @@ export {
   type ResumeEventTarget,
   type InstanceRef,
   type EndInstanceOptions,
+  type RetryableErrorInfo,
+  ProcessEventError,
+  type ProcessEventFailure,
   type WorkflowScheduler,
   type Subscription,
   type SubscriptionRef,
